@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Berlin U-Bahn & MetroBus M45 - Canlı Sefer Takip Radarı</title>
+    <title>Berlin U-Bahn & MetroBus M45 Canli Radar Agi</title>
     
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#ffffff">
@@ -12,7 +12,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="BVG Radar">
 
-    <!-- Leaflet Harita Altyapısı -->
+    <!-- Leaflet Harita Kutuphanesi -->
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
 
     <style>
@@ -97,20 +97,24 @@
             opacity: 0.85;
         }
 
-        /* Tıklama Bilgi Kartı Stilleri */
-        .vehicle-popup {
+        /* Arac ve Istasyon Bilgi Karti (Popup) Tasarimi */
+        .vehicle-popup, .station-popup {
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
             font-size: 12px;
             line-height: 1.5;
-            min-width: 210px;
+            min-width: 240px;
         }
-        .vehicle-popup-header {
+        .vehicle-popup-header, .station-popup-header {
             display: flex;
             align-items: center;
             justify-content: space-between;
             border-bottom: 2px solid #e2e8f0;
-            padding-bottom: 4px;
+            padding-bottom: 5px;
             margin-bottom: 6px;
+            gap: 6px;
+            font-weight: bold;
+            font-size: 13px;
+            color: #0f172a;
         }
         .vehicle-badge {
             color: #ffffff;
@@ -118,12 +122,14 @@
             border-radius: 4px;
             font-weight: bold;
             font-size: 11px;
+            display: inline-block;
         }
         .vehicle-status-tag {
-            font-size: 11px;
+            font-size: 10px;
             font-weight: bold;
             padding: 2px 6px;
             border-radius: 4px;
+            white-space: nowrap;
         }
         .status-run { background: #dcfce7; color: #15803d; }
         .status-dwell { background: #fef3c7; color: #b45309; }
@@ -131,9 +137,11 @@
             display: flex;
             justify-content: space-between;
             margin-bottom: 3px;
+            gap: 8px;
         }
         .vehicle-row-label {
             color: #64748b;
+            white-space: nowrap;
         }
         .vehicle-row-val {
             font-weight: 600;
@@ -144,6 +152,63 @@
             color: #0284c7;
             font-weight: bold;
         }
+
+        /* Istasyon Kalkis Tablosu Ozel Stilleri */
+        .station-line-group {
+            margin-bottom: 8px;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 5px;
+            padding: 5px 7px;
+        }
+        .station-line-title {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 4px;
+            border-bottom: 1px dashed #cbd5e1;
+            padding-bottom: 3px;
+        }
+        .dep-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 11.5px;
+            padding: 2px 0;
+        }
+        .dep-dir {
+            color: #334155;
+            font-weight: 500;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            max-width: 135px;
+        }
+        .dep-time-box {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            white-space: nowrap;
+        }
+        .dep-time-green {
+            color: #15803d;
+            font-weight: bold;
+            background: #dcfce7;
+            padding: 1px 5px;
+            border-radius: 3px;
+        }
+        .dep-delay-red {
+            color: #dc2626;
+            font-weight: bold;
+            background: #fee2e2;
+            padding: 1px 4px;
+            border-radius: 3px;
+            font-size: 10.5px;
+        }
+        .dep-delay-zero {
+            color: #64748b;
+            font-size: 10px;
+        }
     </style>
 </head>
 <body>
@@ -151,22 +216,35 @@
     <header>
         <div class="status-container">
             <span class="pulse-led" id="api-led"></span>
-            <span id="api-status">BVG Canlı Radar (Araca Tıklayarak Bilgi Alın)</span>
-            <span id="fleet-count" style="color: #64748b; margin-left: 10px;">Hesaplanıyor...</span>
+            <span id="api-status">BVG Canli Radar (Araca veya Duraga Tiklayin)</span>
+            <span id="fleet-count" style="color: #64748b; margin-left: 10px;">Hesaplaniyor...</span>
             <span id="dwell-count" style="color: #d97706; margin-left: 10px; font-weight: bold;">0 Durakta</span>
             <span id="live-clock" style="color: #0284c7; margin-left: 10px; font-weight: bold;">--:--:--</span>
+            <span id="zoom-indicator" style="color: #64748b; margin-left: 10px;">Zoom: 12.5</span>
         </div>
         <div class="badges-wrapper" id="badges-container"></div>
     </header>
 
     <div id="map"></div>
 
+    <!-- Izole Hata Yakalayici -->
+    <script>
+        window.onerror = function(msg, url, lineNo) {
+            var el = document.getElementById('api-status');
+            if (el) {
+                el.style.color = '#ef4444';
+                el.innerText = 'Kod Hatasi (Satir ' + lineNo + '): ' + msg;
+            }
+            return false;
+        };
+    </script>
+
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
     <script>
-    document.addEventListener("DOMContentLoaded", () => {
+    document.addEventListener("DOMContentLoaded", function() {
         // ========================================================
-        // 1. HARİTA ALTYAPISI
+        // 1. HARITA ALTYAPISI
         // ========================================================
         const map = L.map('map', {
             zoomSnap: 0.25,
@@ -180,67 +258,183 @@
         }).addTo(map);
 
         // ========================================================
-        // 2. KESİN METRO İSTASYON VERİTABANI
+        // 2. KESIN METRO ISTASYONLARI
         // ========================================================
         const KML_STATIONS = {
-            "Gleisdreieck": [52.4994718, 13.3741785], "Nollendorfplatz": [52.4994, 13.3539], "Wittenbergplatz": [52.501791, 13.3429215],
-            "Görlitzer Bahnhof": [52.4992523, 13.4280303], "Kurfürstenstraße": [52.499673, 13.3627008], "Prinzenstraße": [52.4983849, 13.4057781],
-            "Schlesisches Tor": [52.5007551, 13.4412187], "Hallesches Tor": [52.4977216, 13.390864], "Möckernbrücke": [52.4990, 13.3828],
-            "Kottbusser Tor": [52.4989739, 13.4182878], "Warschauer Straße": [52.5050947, 13.4491206], "Kurfürstendamm": [52.5036775, 13.3313194],
-            "Uhlandstraße": [52.5027996, 13.326866], "Bülowstraße": [52.4975065, 13.3634235], "Deutsche Oper": [52.5117694, 13.3095486],
-            "Eberswalder Straße": [52.5414, 13.4122], "Ernst-Reuter-Platz": [52.5128, 13.3219], "Hausvogteiplatz": [52.5133392, 13.3955842],
-            "Kaiserdamm": [52.5100, 13.2825], "Klosterstraße": [52.5171446, 13.4124146], "Mendelssohn-Bartholdy-Park": [52.5034163, 13.3747429],
-            "Mohrenstraße": [52.5114715, 13.3833846], "Märkisches Museum": [52.5119388, 13.4087065], "Neu-Westend": [52.5160155, 13.2604563],
-            "Olympia-Stadion": [52.5173377, 13.2500429], "Pankow": [52.5669609, 13.4121794], "Potsdamer Platz": [52.508714, 13.3762721],
-            "Rosa-Luxemburg-Platz": [52.5281695, 13.4101283], "Ruhleben": [52.5256196, 13.241303], "Schönhauser Allee": [52.5493044, 13.4135951],
-            "Senefelderplatz": [52.5325259, 13.4125858], "Sophie-Charlotte-Platz": [52.5109498, 13.2970763], "Spittelmarkt": [52.5113612, 13.4020599],
-            "Theodor-Heuss-Platz": [52.5095487, 13.2725636], "Alexanderplatz": [52.5215, 13.4115], "Stadtmitte": [52.5120498, 13.389597],
-            "Bismarckstraße": [52.5114622, 13.305203], "Zoologischer Garten": [52.5072, 13.3325], "Vinetastraße": [52.5592, 13.4132348],
-            "Augsburger Straße": [52.4993991, 13.3353271], "Breitenbachplatz": [52.4669654, 13.3089652], "Dahlem-Dorf": [52.4575646, 13.2899257],
-            "Freie Universität (Thielplatz)": [52.4509358, 13.2816202], "Heidelberger Platz": [52.4801045, 13.3122364], "Hohenzollernplatz": [52.4936518, 13.3236478],
-            "Krumme Lanke": [52.4428806, 13.2406713], "Onkel Toms Hütte": [52.4502215, 13.2543081], "Oskar-Helene-Heim": [52.4502812, 13.2697751],
-            "Podbielskiallee": [52.4643046, 13.2964223], "Rüdesheimer Platz": [52.4727766, 13.3143502], "Fehrbelliner Platz": [52.490392, 13.3141789],
-            "Spichernstraße": [52.4963342, 13.3307142], "Innsbrucker Platz": [52.4781159, 13.3440939], "Rathaus Schöneberg": [52.4831, 13.341964],
-            "Bayerischer Platz": [52.4885211, 13.3400644], "Viktoria-Luise-Platz": [52.4961131, 13.3430957], "Biesdorf-Süd": [52.4997884, 13.5471036],
-            "Brandenburger Tor": [52.5164, 13.3808], "Bundestag": [52.5195561, 13.3723704], "Cottbusser Platz": [52.5338345, 13.5964267],
-            "Elsterwerdaer Platz": [52.5050, 13.5606], "Frankfurter Allee": [52.5136199, 13.4752038], "Frankfurter Tor": [52.5158, 13.4539],
-            "Friedrichsfelde": [52.5054082, 13.5135567], "Hauptbahnhof": [52.5249603, 13.3691356], "Hellersdorf": [52.5362407, 13.6050585],
-            "Hönow": [52.5383222, 13.6334065], "Kaulsdorf-Nord": [52.5208846, 13.5889541], "Kienberg (Gärten der Welt)": [52.5285123, 13.5905528],
-            "Lichtenberg": [52.5103, 13.4975], "Louis-Lewin-Straße": [52.5389653, 13.6182889], "Magdalenenstraße": [52.51234, 13.4882235],
-            "Museumsinsel": [52.5174807, 13.399866], "Rotes Rathaus": [52.5188543, 13.4084982], "Samariterstraße": [52.5148498, 13.4631654],
-            "Schillingstraße": [52.5202834, 13.421818], "Strausberger Platz": [52.5180021, 13.4322043], "Tierpark": [52.4969029, 13.5237721],
-            "Unter den Linden": [52.5169, 13.3889], "Weberwiese": [52.5168436, 13.4432735], "Wuhletal": [52.5125, 13.5750],
-            "Afrikanische Straße": [52.5604239, 13.3342923], "Alt-Mariendorf": [52.4390329, 13.3878644], "Alt-Tegel": [52.5896628, 13.2834923],
-            "Alt-Tempelhof": [52.4658628, 13.385564], "Borsigwerke": [52.5829223, 13.2895878], "Friedrichstraße": [52.5204828, 13.3881875],
-            "Holzhauser Straße": [52.5757076, 13.2960629], "Kaiserin-Augusta-Straße": [52.4600007, 13.3846678], "Kochstraße (Checkpoint Charlie)": [52.5066326, 13.3905142],
-            "Kurt-Schumacher-Platz": [52.5631956, 13.3270219], "Naturkundemuseum": [52.5312657, 13.3821678], "Oranienburger Tor": [52.525464, 13.3873498],
-            "Otisstraße": [52.5711, 13.3028322], "Paradestraße": [52.4781523, 13.3858417], "Platz der Luftbrücke": [52.4848913, 13.385918],
-            "Rehberge": [52.5561717, 13.3416949], "Reinickendorfer Straße": [52.5402287, 13.3699567], "Scharnweberstraße": [52.566788, 13.3126179],
-            "Schwartzkopffstraße": [52.5354438, 13.3769215], "Seestraße": [52.5498044, 13.3530575], "Tempelhof": [52.4706425, 13.3856],
-            "Mehringdamm": [52.4945467, 13.3888146], "Leopoldplatz": [52.5463803, 13.3591249], "Ullsteinstraße": [52.4526846, 13.3844897],
-            "Wedding": [52.5423501, 13.3661962], "Westphalweg": [52.4457984, 13.3857142], "Adenauerplatz": [52.5000, 13.3072],
-            "Altstadt Spandau": [52.5384005, 13.2069947], "Blaschkoallee": [52.4526438, 13.4489482], "Blissestraße": [52.4864555, 13.3204179],
-            "Britz-Süd": [52.4369384, 13.4484871], "Eisenacher Straße": [52.4895568, 13.3505785], "Gneisenaustraße": [52.4912563, 13.3957996],
-            "Grenzallee": [52.4634798, 13.4442391], "Halemweg": [52.536596, 13.2865077], "Haselhorst": [52.5384238, 13.231985],
-            "Jakob-Kaiser-Platz": [52.536458, 13.2931279], "Johannisthaler Chaussee": [52.4293841, 13.4534275], "Jungfernheide": [52.5306002, 13.3009227],
-            "Karl-Marx-Straße": [52.4760863, 13.4393717], "Kleistpark": [52.4906422, 13.3601502], "Konstanzer Straße": [52.4938384, 13.3098127],
-            "Lipschitzallee": [52.4243823, 13.4631713], "Mierendorffplatz": [52.5258909, 13.30603], "Neukölln": [52.4691248, 13.4418344],
-            "Parchimer Allee": [52.4446738, 13.4498117], "Paulsternstraße": [52.5380153, 13.2477257], "Rathaus Neukölln": [52.481479, 13.4343506],
-            "Rathaus Spandau": [52.5352411, 13.1998387], "Richard-Wagner-Platz": [52.5172771, 13.3065858], "Rohrdamm": [52.5368568, 13.2617275],
-            "Rudow": [52.4161654, 13.495279], "Siemensdamm": [52.5365699, 13.2726129], "Südstern": [52.4889779, 13.4076069],
-            "Hermannplatz": [52.4864813, 13.4243352], "Berliner Straße": [52.487298, 13.3309869], "Wilmersdorfer Straße": [52.5064, 13.3067],
-            "Wutzkyallee": [52.4231683, 13.4745816], "Yorckstraße": [52.4923819, 13.3717978], "Zitadelle": [52.5374541, 13.217564],
-            "Zwickauer Damm": [52.4231156, 13.4840717], "Bernauer Straße": [52.5381493, 13.3960241], "Boddinstraße": [52.4802614, 13.4251619],
-            "Franz-Neumann-Platz (Am Schäfersee)": [52.5635191, 13.3642967], "Gesundbrunnen": [52.5485542, 13.3880099], "Heinrich-Heine-Straße": [52.5108746, 13.416379],
-            "Hermannstraße": [52.4675065, 13.431282], "Jannowitzbrücke": [52.5147581, 13.4179391], "Karl-Bonhoeffer-Nervenklinik": [52.5777349, 13.3294259],
-            "Leinestraße": [52.4733936, 13.4280957], "Lindauer Allee": [52.5753252, 13.3387709], "Moritzplatz": [52.5036, 13.4106],
-            "Pankstraße": [52.5522417, 13.3814966], "Paracelsus-Bad": [52.5744551, 13.3470866], "Rathaus Reinickendorf": [52.5887045, 13.3249846],
-            "Residenzstraße": [52.5707976, 13.3606275], "Rosenthaler Platz": [52.5296478, 13.4012931], "Schönleinstraße": [52.4926754, 13.4221897],
-            "Osloer Straße": [52.5565956, 13.3732567], "Voltastraße": [52.5419, 13.3931], "Weinmeisterstraße": [52.5254047, 13.4050322],
-            "Wittenau": [52.5969731, 13.334083], "Amrumer Straße": [52.5421217, 13.3494417], "Birkenstraße": [52.5322259, 13.3413781],
-            "Bundesplatz": [52.4786386, 13.3284931], "Friedrich-Wilhelm-Platz": [52.4714164, 13.3283579], "Güntzelstraße": [52.4920146, 13.3308215],
-            "Hansaplatz": [52.5184398, 13.3422], "Nauener Platz": [52.5513869, 13.3672579], "Rathaus Steglitz": [52.4568584, 13.3206486],
-            "Schloßstraße": [52.4612053, 13.3248502], "Turmstraße": [52.5258781, 13.3413636], "Walther-Schreiber-Platz": [52.4652222, 13.328315],
+            "Gleisdreieck": [52.4994718, 13.3741785],
+            "Nollendorfplatz": [52.4994, 13.3539],
+            "Wittenbergplatz": [52.501791, 13.3429215],
+            "Görlitzer Bahnhof": [52.4992523, 13.4280303],
+            "Kurfürstenstraße": [52.499673, 13.3627008],
+            "Prinzenstraße": [52.4983849, 13.4057781],
+            "Schlesisches Tor": [52.5007551, 13.4412187],
+            "Hallesches Tor": [52.4977216, 13.390864],
+            "Möckernbrücke": [52.4990, 13.3828],
+            "Kottbusser Tor": [52.4989739, 13.4182878],
+            "Warschauer Straße": [52.5050947, 13.4491206],
+            "Kurfürstendamm": [52.5036775, 13.3313194],
+            "Uhlandstraße": [52.5027996, 13.326866],
+            "Bülowstraße": [52.4975065, 13.3634235],
+            "Deutsche Oper": [52.5117694, 13.3095486],
+            "Eberswalder Straße": [52.5414, 13.4122],
+            "Ernst-Reuter-Platz": [52.5128, 13.3219],
+            "Hausvogteiplatz": [52.5133392, 13.3955842],
+            "Kaiserdamm": [52.5100, 13.2825],
+            "Klosterstraße": [52.5171446, 13.4124146],
+            "Mendelssohn-Bartholdy-Park": [52.5034163, 13.3747429],
+            "Mohrenstraße": [52.5114715, 13.3833846],
+            "Märkisches Museum": [52.5119388, 13.4087065],
+            "Neu-Westend": [52.5160155, 13.2604563],
+            "Olympia-Stadion": [52.5173377, 13.2500429],
+            "Pankow": [52.5669609, 13.4121794],
+            "Potsdamer Platz": [52.508714, 13.3762721],
+            "Rosa-Luxemburg-Platz": [52.5281695, 13.4101283],
+            "Ruhleben": [52.5256196, 13.241303],
+            "Schönhauser Allee": [52.5493044, 13.4135951],
+            "Senefelderplatz": [52.5325259, 13.4125858],
+            "Sophie-Charlotte-Platz": [52.5109498, 13.2970763],
+            "Spittelmarkt": [52.5113612, 13.4020599],
+            "Theodor-Heuss-Platz": [52.5095487, 13.2725636],
+            "Alexanderplatz": [52.5215, 13.4115],
+            "Stadtmitte": [52.5120498, 13.389597],
+            "Bismarckstraße": [52.5114622, 13.305203],
+            "Zoologischer Garten": [52.5072, 13.3325],
+            "Vinetastraße": [52.5592, 13.4132348],
+            "Augsburger Straße": [52.4993991, 13.3353271],
+            "Breitenbachplatz": [52.4669654, 13.3089652],
+            "Dahlem-Dorf": [52.4575646, 13.2899257],
+            "Freie Universität (Thielplatz)": [52.4509358, 13.2816202],
+            "Heidelberger Platz": [52.4801045, 13.3122364],
+            "Hohenzollernplatz": [52.4936518, 13.3236478],
+            "Krumme Lanke": [52.4428806, 13.2406713],
+            "Onkel Toms Hütte": [52.4502215, 13.2543081],
+            "Oskar-Helene-Heim": [52.4502812, 13.2697751],
+            "Podbielskiallee": [52.4643046, 13.2964223],
+            "Rüdesheimer Platz": [52.4727766, 13.3143502],
+            "Fehrbelliner Platz": [52.490392, 13.3141789],
+            "Spichernstraße": [52.4963342, 13.3307142],
+            "Innsbrucker Platz": [52.4781159, 13.3440939],
+            "Rathaus Schöneberg": [52.4831, 13.341964],
+            "Bayerischer Platz": [52.4885211, 13.3400644],
+            "Viktoria-Luise-Platz": [52.4961131, 13.3430957],
+            "Biesdorf-Süd": [52.4997884, 13.5471036],
+            "Brandenburger Tor": [52.5164, 13.3808],
+            "Bundestag": [52.5195561, 13.3723704],
+            "Cottbusser Platz": [52.5338345, 13.5964267],
+            "Elsterwerdaer Platz": [52.5050, 13.5606],
+            "Frankfurter Allee": [52.5136199, 13.4752038],
+            "Frankfurter Tor": [52.5158, 13.4539],
+            "Friedrichsfelde": [52.5054082, 13.5135567],
+            "Hauptbahnhof": [52.5249603, 13.3691356],
+            "Hellersdorf": [52.5362407, 13.6050585],
+            "Hönow": [52.5383222, 13.6334065],
+            "Kaulsdorf-Nord": [52.5208846, 13.5889541],
+            "Kienberg (Gärten der Welt)": [52.5285123, 13.5905528],
+            "Lichtenberg": [52.5103, 13.4975],
+            "Louis-Lewin-Straße": [52.5389653, 13.6182889],
+            "Magdalenenstraße": [52.51234, 13.4882235],
+            "Museumsinsel": [52.5174807, 13.399866],
+            "Rotes Rathaus": [52.5188543, 13.4084982],
+            "Samariterstraße": [52.5148498, 13.4631654],
+            "Schillingstraße": [52.5202834, 13.421818],
+            "Strausberger Platz": [52.5180021, 13.4322043],
+            "Tierpark": [52.4969029, 13.5237721],
+            "Unter den Linden": [52.5169, 13.3889],
+            "Weberwiese": [52.5168436, 13.4432735],
+            "Wuhletal": [52.5125, 13.5750],
+            "Afrikanische Straße": [52.5604239, 13.3342923],
+            "Alt-Mariendorf": [52.4390329, 13.3878644],
+            "Alt-Tegel": [52.5896628, 13.2834923],
+            "Alt-Tempelhof": [52.4658628, 13.385564],
+            "Borsigwerke": [52.5829223, 13.2895878],
+            "Friedrichstraße": [52.5204828, 13.3881875],
+            "Holzhauser Straße": [52.5757076, 13.2960629],
+            "Kaiserin-Augusta-Straße": [52.4600007, 13.3846678],
+            "Kochstraße (Checkpoint Charlie)": [52.5066326, 13.3905142],
+            "Kurt-Schumacher-Platz": [52.5631956, 13.3270219],
+            "Naturkundemuseum": [52.5312657, 13.3821678],
+            "Oranienburger Tor": [52.525464, 13.3873498],
+            "Otisstraße": [52.5711, 13.3028322],
+            "Paradestraße": [52.4781523, 13.3858417],
+            "Platz der Luftbrücke": [52.4848913, 13.385918],
+            "Rehberge": [52.5561717, 13.3416949],
+            "Reinickendorfer Straße": [52.5402287, 13.3699567],
+            "Scharnweberstraße": [52.566788, 13.3126179],
+            "Schwartzkopffstraße": [52.5354438, 13.3769215],
+            "Seestraße": [52.5498044, 13.3530575],
+            "Tempelhof": [52.4706425, 13.3856],
+            "Mehringdamm": [52.4945467, 13.3888146],
+            "Leopoldplatz": [52.5463803, 13.3591249],
+            "Ullsteinstraße": [52.4526846, 13.3844897],
+            "Wedding": [52.5423501, 13.3661962],
+            "Westphalweg": [52.4457984, 13.3857142],
+            "Adenauerplatz": [52.5000, 13.3072],
+            "Altstadt Spandau": [52.5384005, 13.2069947],
+            "Blaschkoallee": [52.4526438, 13.4489482],
+            "Blissestraße": [52.4864555, 13.3204179],
+            "Britz-Süd": [52.4369384, 13.4484871],
+            "Eisenacher Straße": [52.4895568, 13.3505785],
+            "Gneisenaustraße": [52.4912563, 13.3957996],
+            "Grenzallee": [52.4634798, 13.4442391],
+            "Halemweg": [52.536596, 13.2865077],
+            "Haselhorst": [52.5384238, 13.231985],
+            "Jakob-Kaiser-Platz": [52.536458, 13.2931279],
+            "Johannisthaler Chaussee": [52.4293841, 13.4534275],
+            "Jungfernheide": [52.5306002, 13.3009227],
+            "Karl-Marx-Straße": [52.4760863, 13.4393717],
+            "Kleistpark": [52.4906422, 13.3601502],
+            "Konstanzer Straße": [52.4938384, 13.3098127],
+            "Lipschitzallee": [52.4243823, 13.4631713],
+            "Mierendorffplatz": [52.5258909, 13.30603],
+            "Neukölln": [52.4691248, 13.4418344],
+            "Parchimer Allee": [52.4446738, 13.4498117],
+            "Paulsternstraße": [52.5380153, 13.2477257],
+            "Rathaus Neukölln": [52.481479, 13.4343506],
+            "Rathaus Spandau": [52.5352411, 13.1998387],
+            "Richard-Wagner-Platz": [52.5172771, 13.3065858],
+            "Rohrdamm": [52.5368568, 13.2617275],
+            "Rudow": [52.4161654, 13.495279],
+            "Siemensdamm": [52.5365699, 13.2726129],
+            "Südstern": [52.4889779, 13.4076069],
+            "Hermannplatz": [52.4864813, 13.4243352],
+            "Berliner Straße": [52.487298, 13.3309869],
+            "Wilmersdorfer Straße": [52.5064, 13.3067],
+            "Wutzkyallee": [52.4231683, 13.4745816],
+            "Yorckstraße": [52.4923819, 13.3717978],
+            "Zitadelle": [52.5374541, 13.217564],
+            "Zwickauer Damm": [52.4231156, 13.4840717],
+            "Bernauer Straße": [52.5381493, 13.3960241],
+            "Boddinstraße": [52.4802614, 13.4251619],
+            "Franz-Neumann-Platz (Am Schäfersee)": [52.5635191, 13.3642967],
+            "Gesundbrunnen": [52.5485542, 13.3880099],
+            "Heinrich-Heine-Straße": [52.5108746, 13.416379],
+            "Hermannstraße": [52.4675065, 13.431282],
+            "Jannowitzbrücke": [52.5147581, 13.4179391],
+            "Karl-Bonhoeffer-Nervenklinik": [52.5777349, 13.3294259],
+            "Leinestraße": [52.4733936, 13.4280957],
+            "Lindauer Allee": [52.5753252, 13.3387709],
+            "Moritzplatz": [52.5036, 13.4106],
+            "Pankstraße": [52.5522417, 13.3814966],
+            "Paracelsus-Bad": [52.5744551, 13.3470866],
+            "Rathaus Reinickendorf": [52.5887045, 13.3249846],
+            "Residenzstraße": [52.5707976, 13.3606275],
+            "Rosenthaler Platz": [52.5296478, 13.4012931],
+            "Schönleinstraße": [52.4926754, 13.4221897],
+            "Osloer Straße": [52.5565956, 13.3732567],
+            "Voltastraße": [52.5419, 13.3931],
+            "Weinmeisterstraße": [52.5254047, 13.4050322],
+            "Wittenau": [52.5969731, 13.334083],
+            "Amrumer Straße": [52.5421217, 13.3494417],
+            "Birkenstraße": [52.5322259, 13.3413781],
+            "Bundesplatz": [52.4786386, 13.3284931],
+            "Friedrich-Wilhelm-Platz": [52.4714164, 13.3283579],
+            "Güntzelstraße": [52.4920146, 13.3308215],
+            "Hansaplatz": [52.5184398, 13.3422],
+            "Nauener Platz": [52.5513869, 13.3672579],
+            "Rathaus Steglitz": [52.4568584, 13.3206486],
+            "Schloßstraße": [52.4612053, 13.3248502],
+            "Turmstraße": [52.5258781, 13.3413636],
+            "Walther-Schreiber-Platz": [52.4652222, 13.328315],
             "Westhafen": [52.5360869, 13.3437073]
         };
 
@@ -251,26 +445,116 @@
         // ========================================================
         // 3. HAT YAPILANDIRMASI
         // ========================================================
-        const SHARED_U1_U3 = [
+        const SHARED_U1_U3_NAMES = [
             "Wittenbergplatz", "Nollendorfplatz", "Kurfürstenstraße", "Gleisdreieck",
             "Möckernbrücke", "Hallesches Tor", "Prinzenstraße", "Kottbusser Tor",
             "Görlitzer Bahnhof", "Schlesisches Tor", "Warschauer Straße"
         ];
 
         const U_LINES = {
-            "U1": { color: "#46963c", intervalMinutes: 4.5, offsetMeters: 5, stations: ["Uhlandstraße", "Kurfürstendamm", ...SHARED_U1_U3].map(getStation) },
-            "U2": { color: "#d63815", intervalMinutes: 4, offsetMeters: 0, stations: ["Ruhleben", "Olympia-Stadion", "Neu-Westend", "Theodor-Heuss-Platz", "Kaiserdamm", "Sophie-Charlotte-Platz", "Bismarckstraße", "Deutsche Oper", "Ernst-Reuter-Platz", "Zoologischer Garten", "Wittenbergplatz", "Nollendorfplatz", "Bülowstraße", "Gleisdreieck", "Mendelssohn-Bartholdy-Park", "Potsdamer Platz", "Mohrenstraße", "Stadtmitte", "Hausvogteiplatz", "Spittelmarkt", "Märkisches Museum", "Klosterstraße", "Alexanderplatz", "Rosa-Luxemburg-Platz", "Senefelderplatz", "Eberswalder Straße", "Schönhauser Allee", "Vinetastraße", "Pankow"].map(getStation) },
-            "U3": { color: "#0f5a2b", intervalMinutes: 5, offsetMeters: -5, stations: ["Krumme Lanke", "Onkel Toms Hütte", "Oskar-Helene-Heim", "Freie Universität (Thielplatz)", "Dahlem-Dorf", "Podbielskiallee", "Breitenbachplatz", "Rüdesheimer Platz", "Heidelberger Platz", "Fehrbelliner Platz", "Hohenzollernplatz", "Spichernstraße", "Augsburger Straße", ...SHARED_U1_U3].map(getStation) },
-            "U4": { color: "#e6c700", intervalMinutes: 6, offsetMeters: 0, stations: ["Nollendorfplatz", "Viktoria-Luise-Platz", "Bayerischer Platz", "Rathaus Schöneberg", "Innsbrucker Platz"].map(getStation) },
-            "U5": { color: "#734825", intervalMinutes: 4.5, offsetMeters: 0, stations: ["Hauptbahnhof", "Bundestag", "Brandenburger Tor", "Unter den Linden", "Museumsinsel", "Rotes Rathaus", "Alexanderplatz", "Schillingstraße", "Strausberger Platz", "Weberwiese", "Frankfurter Tor", "Samariterstraße", "Frankfurter Allee", "Magdalenenstraße", "Lichtenberg", "Friedrichsfelde", "Tierpark", "Biesdorf-Süd", "Elsterwerdaer Platz", "Wuhletal", "Kaulsdorf-Nord", "Kienberg (Gärten der Welt)", "Cottbusser Platz", "Hellersdorf", "Louis-Lewin-Straße", "Hönow"].map(getStation) },
-            "U6": { color: "#7e5e9f", intervalMinutes: 4, offsetMeters: 0, stations: ["Alt-Tegel", "Borsigwerke", "Holzhauser Straße", "Otisstraße", "Scharnweberstraße", "Kurt-Schumacher-Platz", "Afrikanische Straße", "Rehberge", "Seestraße", "Leopoldplatz", "Wedding", "Reinickendorfer Straße", "Schwartzkopffstraße", "Naturkundemuseum", "Oranienburger Tor", "Friedrichstraße", "Unter den Linden", "Stadtmitte", "Kochstraße (Checkpoint Charlie)", "Hallesches Tor", "Mehringdamm", "Platz der Luftbrücke", "Paradestraße", "Tempelhof", "Alt-Tempelhof", "Kaiserin-Augusta-Straße", "Ullsteinstraße", "Westphalweg", "Alt-Mariendorf"].map(getStation) },
-            "U7": { color: "#1184b2", intervalMinutes: 3.75, offsetMeters: 0, stations: ["Rathaus Spandau", "Altstadt Spandau", "Zitadelle", "Haselhorst", "Paulsternstraße", "Rohrdamm", "Siemensdamm", "Halemweg", "Jakob-Kaiser-Platz", "Jungfernheide", "Mierendorffplatz", "Richard-Wagner-Platz", "Bismarckstraße", "Wilmersdorfer Straße", "Adenauerplatz", "Konstanzer Straße", "Fehrbelliner Platz", "Blissestraße", "Berliner Straße", "Bayerischer Platz", "Eisenacher Straße", "Kleistpark", "Yorckstraße", "Möckernbrücke", "Mehringdamm", "Gneisenaustraße", "Südstern", "Hermannplatz", "Rathaus Neukölln", "Karl-Marx-Straße", "Neukölln", "Grenzallee", "Blaschkoallee", "Parchimer Allee", "Britz-Süd", "Johannisthaler Chaussee", "Lipschitzallee", "Wutzkyallee", "Zwickauer Damm", "Rudow"].map(getStation) },
-            "U8": { color: "#034e7e", intervalMinutes: 4.5, offsetMeters: 0, stations: ["Wittenau", "Rathaus Reinickendorf", "Karl-Bonhoeffer-Nervenklinik", "Lindauer Allee", "Paracelsus-Bad", "Residenzstraße", "Franz-Neumann-Platz (Am Schäfersee)", "Osloer Straße", "Pankstraße", "Gesundbrunnen", "Voltastraße", "Bernauer Straße", "Rosenthaler Platz", "Weinmeisterstraße", "Alexanderplatz", "Jannowitzbrücke", "Heinrich-Heine-Straße", "Moritzplatz", "Kottbusser Tor", "Schönleinstraße", "Hermannplatz", "Boddinstraße", "Leinestraße", "Hermannstraße"].map(getStation) },
-            "U9": { color: "#e6b800", intervalMinutes: 4, offsetMeters: 0, stations: ["Osloer Straße", "Nauener Platz", "Leopoldplatz", "Amrumer Straße", "Westhafen", "Birkenstraße", "Turmstraße", "Hansaplatz", "Zoologischer Garten", "Kurfürstendamm", "Spichernstraße", "Güntzelstraße", "Berliner Straße", "Bundesplatz", "Friedrich-Wilhelm-Platz", "Walther-Schreiber-Platz", "Schloßstraße", "Rathaus Steglitz"].map(getStation) }
+            "U1": {
+                color: "#46963c", intervalMinutes: 4.5, offsetMeters: 5,
+                stations: ["Uhlandstraße", "Kurfürstendamm", ...SHARED_U1_U3_NAMES].map(getStation)
+            },
+            "U2": {
+                color: "#d63815", intervalMinutes: 4, offsetMeters: 0,
+                stations: [
+                    "Ruhleben", "Olympia-Stadion", "Neu-Westend", "Theodor-Heuss-Platz",
+                    "Kaiserdamm", "Sophie-Charlotte-Platz", "Bismarckstraße", "Deutsche Oper",
+                    "Ernst-Reuter-Platz", "Zoologischer Garten", "Wittenbergplatz", "Nollendorfplatz",
+                    "Bülowstraße", "Gleisdreieck", "Mendelssohn-Bartholdy-Park", "Potsdamer Platz",
+                    "Mohrenstraße", "Stadtmitte", "Hausvogteiplatz", "Spittelmarkt",
+                    "Märkisches Museum", "Klosterstraße", "Alexanderplatz", "Rosa-Luxemburg-Platz",
+                    "Senefelderplatz", "Eberswalder Straße", "Schönhauser Allee", "Vinetastraße", "Pankow"
+                ].map(getStation)
+            },
+            "U3": {
+                color: "#0f5a2b", intervalMinutes: 5, offsetMeters: -5,
+                stations: [
+                    "Krumme Lanke", "Onkel Toms Hütte", "Oskar-Helene-Heim", "Freie Universität (Thielplatz)",
+                    "Dahlem-Dorf", "Podbielskiallee", "Breitenbachplatz", "Rüdesheimer Platz",
+                    "Heidelberger Platz", "Fehrbelliner Platz", "Hohenzollernplatz", "Spichernstraße",
+                    "Augsburger Straße", ...SHARED_U1_U3_NAMES
+                ].map(getStation)
+            },
+            "U4": {
+                color: "#e6c700", intervalMinutes: 6, offsetMeters: 0,
+                stations: [
+                    "Nollendorfplatz", "Viktoria-Luise-Platz", "Bayerischer Platz",
+                    "Rathaus Schöneberg", "Innsbrucker Platz"
+                ].map(getStation)
+            },
+            "U5": {
+                color: "#734825", intervalMinutes: 4.5, offsetMeters: 0,
+                stations: [
+                    "Hauptbahnhof", "Bundestag", "Brandenburger Tor", "Unter den Linden",
+                    "Museumsinsel", "Rotes Rathaus", "Alexanderplatz", "Schillingstraße",
+                    "Strausberger Platz", "Weberwiese", "Frankfurter Tor", "Samariterstraße",
+                    "Frankfurter Allee", "Magdalenenstraße", "Lichtenberg", "Friedrichsfelde",
+                    "Tierpark", "Biesdorf-Süd", "Elsterwerdaer Platz", "Wuhletal",
+                    "Kaulsdorf-Nord", "Kienberg (Gärten der Welt)", "Cottbusser Platz",
+                    "Hellersdorf", "Louis-Lewin-Straße", "Hönow"
+                ].map(getStation)
+            },
+            "U6": {
+                color: "#7e5e9f", intervalMinutes: 4, offsetMeters: 0,
+                stations: [
+                    "Alt-Tegel", "Borsigwerke", "Holzhauser Straße", "Otisstraße",
+                    "Scharnweberstraße", "Kurt-Schumacher-Platz", "Afrikanische Straße",
+                    "Rehberge", "Seestraße", "Leopoldplatz", "Wedding", "Reinickendorfer Straße",
+                    "Schwartzkopffstraße", "Naturkundemuseum", "Oranienburger Tor", "Friedrichstraße",
+                    "Unter den Linden", "Stadtmitte", "Kochstraße (Checkpoint Charlie)",
+                    "Hallesches Tor", "Mehringdamm", "Platz der Luftbrücke", "Paradestraße",
+                    "Tempelhof", "Alt-Tempelhof", "Kaiserin-Augusta-Straße", "Ullsteinstraße",
+                    "Westphalweg", "Alt-Mariendorf"
+                ].map(getStation)
+            },
+            "U7": {
+                color: "#1184b2", intervalMinutes: 3.75, offsetMeters: 0,
+                stations: [
+                    "Rathaus Spandau", "Altstadt Spandau", "Zitadelle", "Haselhorst",
+                    "Paulsternstraße", "Rohrdamm", "Siemensdamm", "Halemweg",
+                    "Jakob-Kaiser-Platz", "Jungfernheide", "Mierendorffplatz", "Richard-Wagner-Platz",
+                    "Bismarckstraße", "Wilmersdorfer Straße", "Adenauerplatz", "Konstanzer Straße",
+                    "Fehrbelliner Platz", "Blissestraße", "Berliner Straße", "Bayerischer Platz",
+                    "Eisenacher Straße", "Kleistpark", "Yorckstraße", "Möckernbrücke",
+                    "Mehringdamm", "Gneisenaustraße", "Südstern", "Hermannplatz",
+                    "Rathaus Neukölln", "Karl-Marx-Straße", "Neukölln", "Grenzallee",
+                    "Blaschkoallee", "Parchimer Allee", "Britz-Süd", "Johannisthaler Chaussee",
+                    "Lipschitzallee", "Wutzkyallee", "Zwickauer Damm", "Rudow"
+                ].map(getStation)
+            },
+            "U8": {
+                color: "#034e7e", intervalMinutes: 4.5, offsetMeters: 0,
+                stations: [
+                    "Wittenau", "Rathaus Reinickendorf", "Karl-Bonhoeffer-Nervenklinik",
+                    "Lindauer Allee", "Paracelsus-Bad", "Residenzstraße", "Franz-Neumann-Platz (Am Schäfersee)",
+                    "Osloer Straße", "Pankstraße", "Gesundbrunnen", "Voltastraße",
+                    "Bernauer Straße", "Rosenthaler Platz", "Weinmeisterstraße", "Alexanderplatz",
+                    "Jannowitzbrücke", "Heinrich-Heine-Straße", "Moritzplatz", "Kottbusser Tor",
+                    "Schönleinstraße", "Hermannplatz", "Boddinstraße", "Leinestraße", "Hermannstraße"
+                ].map(getStation)
+            },
+            "U9": {
+                color: "#e6b800", intervalMinutes: 4, offsetMeters: 0,
+                stations: [
+                    "Osloer Straße", "Nauener Platz", "Leopoldplatz", "Amrumer Straße",
+                    "Westhafen", "Birkenstraße", "Turmstraße", "Hansaplatz",
+                    "Zoologischer Garten", "Kurfürstendamm", "Spichernstraße", "Güntzelstraße",
+                    "Berliner Straße", "Bundesplatz", "Friedrich-Wilhelm-Platz",
+                    "Walther-Schreiber-Platz", "Schloßstraße", "Rathaus Steglitz"
+                ].map(getStation)
+            }
+        };
+
+        const LINE_COLORS = {
+            "U1": "#46963c", "U2": "#d63815", "U3": "#0f5a2b", "U4": "#e6c700",
+            "U5": "#734825", "U6": "#7e5e9f", "U7": "#1184b2", "U8": "#034e7e",
+            "U9": "#e6b800", "M45": "#9333ea"
         };
 
         // ========================================================
-        // 4. M45 GERÇEK KML SOKAK ÇİZGİSİ (426 NOKTA) VE 41 RESMİ DURAK
+        // 4. M45 SOKAK ROTASI VE 41 RESMI DURAK
         // ========================================================
         const M45_EXACT_PATH = [
             [52.56653, 13.19294], [52.56620, 13.19328], [52.56571, 13.19382], [52.56490, 13.19467],
@@ -409,7 +693,7 @@
             [52.51764, 13.30568], [52.51762, 13.30572], [52.51761, 13.30578], [52.51755, 13.30596],
             [52.51748, 13.30616], [52.51738, 13.30645], [52.51732, 13.30668], [52.51720, 13.30706],
             [52.51691, 13.30795], [52.51673, 13.30854], [52.51671, 13.30858], [52.51666, 13.30876],
-            [52.51648, 13.30932], [52.51644, 13.30945], [52.51625, 13.31006], [52.51615, 13.31036],
+            [52.51648, 13.30932], [52.51644, 13.30945], [52.51625, 13.30945], [52.51615, 13.31036],
             [52.51609, 13.31055], [52.51608, 13.31057], [52.51606, 13.31060], [52.51599, 13.31081],
             [52.51582, 13.31135], [52.51576, 13.31151], [52.51562, 13.31198], [52.51554, 13.31222],
             [52.51516, 13.31343], [52.51490, 13.31425], [52.51488, 13.31432], [52.51487, 13.31437],
@@ -513,7 +797,7 @@
         ];
 
         // ========================================================
-        // 5. GEOMETRİK VE İNTERPOLASYON FONKSİYONLARI
+        // 5. GEOMETRIK VE INTERPOLASYON FONKSIYONLARI
         // ========================================================
         function getDistanceMeters(c1, c2) {
             const R = 6371000;
@@ -561,80 +845,10 @@
             return result;
         }
 
-        function buildTrackGeometry(stations, subdivisions = 12, offsetMeters = 0) {
-            const points = stations.map(s => s.coords);
-            const rawCoords = [];
-
-            for (let i = 0; i < points.length - 1; i++) {
-                const p0 = i > 0 ? points[i - 1] : points[i];
-                const p1 = points[i];
-                const p2 = points[i + 1];
-                const p3 = i < points.length - 2 ? points[i + 2] : p2;
-
-                for (let j = 0; j < subdivisions; j++) {
-                    const t = j / subdivisions;
-                    rawCoords.push([
-                        catmullRom(p0[0], p1[0], p2[0], p3[0], t),
-                        catmullRom(p0[1], p1[1], p2[1], p3[1], t)
-                    ]);
-                }
-            }
-            rawCoords.push(points[points.length - 1]);
-
-            const finalCoords = applyNormalOffset(rawCoords, offsetMeters);
-            const track = [{ coords: finalCoords[0], distance: 0 }];
-            let total = 0;
-            for (let i = 1; i < finalCoords.length; i++) {
-                total += getDistanceMeters(finalCoords[i - 1], finalCoords[i]);
-                track.push({ coords: finalCoords[i], distance: total });
-            }
-
-            const stationsWithDist = stations.map(st => {
-                let closest = track[0];
-                let minDist = Infinity;
-                track.forEach(pt => {
-                    const d = getDistanceMeters(pt.coords, st.coords);
-                    if (d < minDist) {
-                        minDist = d;
-                        closest = pt;
-                    }
-                });
-                return { name: st.name, coords: closest.coords, trackDistance: closest.distance };
-            });
-
-            return { track, totalDistance: total, stations: stationsWithDist };
-        }
-
-        function getPointOnTrack(network, targetDist) {
-            const track = network.track;
-            const d = Math.max(0, Math.min(targetDist, network.totalDistance));
-            let low = 0, high = track.length - 1;
-            while (low <= high) {
-                let mid = Math.floor((low + high) / 2);
-                if (track[mid].distance < d) low = mid + 1;
-                else high = mid - 1;
-            }
-            const idx = Math.max(1, Math.min(low, track.length - 1));
-            const p1 = track[idx - 1];
-            const p2 = track[idx];
-            const span = p2.distance - p1.distance;
-            const factor = span === 0 ? 0 : (d - p1.distance) / span;
-
-            return [
-                p1.coords[0] + (p2.coords[0] - p1.coords[0]) * factor,
-                p1.coords[1] + (p2.coords[1] - p1.coords[1]) * factor
-            ];
-        }
-
-        // ========================================================
-        // 6. KİNEMATİK ZAMAN ÇİZELGESİ VE DURAK HESAPLAYICI (ÖNCE TANIMLANDI)
-        // ========================================================
-        function calculateScheduledProgress(stations, totalDistance, travelTimeSec, cycleTimeSec, timeInCycle, dwellSec = 18) {
+        function buildLineSchedule(stations, totalDistance, oneWaySec, dwellSec) {
             const n = stations.length;
-            if (n < 2) return { distance: 0, isDwelling: false, prevStation: "--", nextStation: "--", remainingSec: 0 };
-
             const totalDwellTime = (n - 1) * dwellSec;
-            const pureRunTime = Math.max(10, travelTimeSec - totalDwellTime);
+            const pureRunTime = Math.max(10, oneWaySec - totalDwellTime);
             const speed = totalDistance / pureRunTime;
 
             const intervals = [];
@@ -663,26 +877,31 @@
                         distance: dEnd,
                         startTime: currentTimeline,
                         endTime: currentTimeline + dwellSec,
-                        fromStation: stations[i].name,
-                        toStation: stations[i + 1].name
+                        fromStation: stations[i + 1].name,
+                        toStation: stations[i + 2].name
                     });
                     currentTimeline += dwellSec;
                 }
             }
 
-            const turnaroundTime = Math.max(10, cycleTimeSec - currentTimeline);
+            const turnaroundTime = Math.max(10, oneWaySec - currentTimeline);
             intervals.push({
                 type: "DWELL",
                 distance: stations[n - 1].trackDistance,
                 startTime: currentTimeline,
                 endTime: currentTimeline + turnaroundTime,
-                fromStation: stations[n - 2].name,
-                toStation: stations[n - 1].name
+                fromStation: stations[n - 1].name,
+                toStation: stations[n - 2].name
             });
 
-            for (let seg of intervals) {
-                if (timeInCycle >= seg.startTime && timeInCycle <= seg.endTime) {
-                    const remainingSec = Math.max(0, seg.endTime - timeInCycle);
+            return intervals;
+        }
+
+        function querySchedule(intervals, localTime) {
+            for (let i = 0; i < intervals.length; i++) {
+                const seg = intervals[i];
+                if (localTime >= seg.startTime && localTime <= seg.endTime) {
+                    const remainingSec = Math.max(0, seg.endTime - localTime);
                     if (seg.type === "DWELL") {
                         return {
                             distance: seg.distance,
@@ -692,9 +911,8 @@
                             remainingSec: remainingSec
                         };
                     } else {
-                        const segElapsed = timeInCycle - seg.startTime;
                         const segDur = seg.endTime - seg.startTime;
-                        const frac = segDur > 0 ? segElapsed / segDur : 0;
+                        const frac = segDur > 0 ? (localTime - seg.startTime) / segDur : 0;
                         return {
                             distance: seg.startDist + (seg.endDist - seg.startDist) * frac,
                             isDwelling: false,
@@ -705,119 +923,314 @@
                     }
                 }
             }
-
+            const last = intervals[intervals.length - 1];
+            const safeDist = (last.distance !== undefined) ? last.distance : last.endDist;
             return {
-                distance: stations[n - 1].trackDistance,
+                distance: safeDist || 0,
                 isDwelling: true,
-                prevStation: stations[n - 2].name,
-                nextStation: stations[n - 1].name,
+                prevStation: last.fromStation,
+                nextStation: last.toStation,
                 remainingSec: 0
             };
         }
 
-        // ========================================================
-        // 7. GÜZERGAH VE AĞLARI HARİTAYA ÇİZME
-        // ========================================================
-        const LINE_NETWORKS = {};
-        const badgesContainer = document.getElementById('badges-container');
-        const renderedStations = new Set();
+        function buildMetroTrack(stations, subdivisions = 12, offsetMeters = 0) {
+            const points = stations.map(function(s) { return s.coords; });
+            const rawCoords = [];
 
-        // U-Bahn Hatları
-        Object.keys(U_LINES).forEach(key => {
-            const lineData = U_LINES[key];
-            const net = buildTrackGeometry(lineData.stations, 12, lineData.offsetMeters);
-            LINE_NETWORKS[key] = net;
+            for (let i = 0; i < points.length - 1; i++) {
+                const p0 = i > 0 ? points[i - 1] : points[i];
+                const p1 = points[i];
+                const p2 = points[i + 1];
+                const p3 = i < points.length - 2 ? points[i + 2] : p2;
 
-            const badge = document.createElement('span');
-            badge.className = 'line-tag';
-            badge.style.backgroundColor = lineData.color;
-            badge.innerText = key;
-            badgesContainer.appendChild(badge);
-
-            L.polyline(net.track.map(t => t.coords), {
-                color: lineData.color, weight: 4.0, opacity: 0.85
-            }).addTo(map);
-
-            net.stations.forEach(st => {
-                const coordKey = `${st.coords[0].toFixed(4)},${st.coords[1].toFixed(4)}`;
-                if (!renderedStations.has(coordKey)) {
-                    renderedStations.add(coordKey);
-                    L.circleMarker(st.coords, {
-                        radius: 4.0, fillColor: "#ffffff", color: "#1e293b", weight: 2.0, opacity: 1, fillOpacity: 1, className: "station-node"
-                    }).bindPopup(`<b>${st.name}</b>`).addTo(map);
+                for (let j = 0; j < subdivisions; j++) {
+                    const t = j / subdivisions;
+                    rawCoords.push([
+                        catmullRom(p0[0], p1[0], p2[0], p3[0], t),
+                        catmullRom(p0[1], p1[1], p2[1], p3[1], t)
+                    ]);
                 }
-            });
-        });
+            }
+            rawCoords.push(points[points.length - 1]);
 
-        // M45 Caddesi ve 41 Durağın Kilidi
-        const m45Track = [{ coords: M45_EXACT_PATH[0], distance: 0 }];
-        let m45TotalDist = 0;
-        for (let i = 1; i < M45_EXACT_PATH.length; i++) {
-            m45TotalDist += getDistanceMeters(M45_EXACT_PATH[i-1], M45_EXACT_PATH[i]);
-            m45Track.push({ coords: M45_EXACT_PATH[i], distance: m45TotalDist });
+            const finalCoords = applyNormalOffset(rawCoords, offsetMeters);
+            const track = [{ coords: finalCoords[0], distance: 0 }];
+            let total = 0;
+            for (let i = 1; i < finalCoords.length; i++) {
+                total += getDistanceMeters(finalCoords[i - 1], finalCoords[i]);
+                track.push({ coords: finalCoords[i], distance: total });
+            }
+
+            const stationsWithDist = stations.map(function(st) {
+                let closest = track[0];
+                let minDist = Infinity;
+                track.forEach(function(pt) {
+                    const d = getDistanceMeters(pt.coords, st.coords);
+                    if (d < minDist) {
+                        minDist = d;
+                        closest = pt;
+                    }
+                });
+                return { name: st.name, coords: st.coords, trackDistance: closest.distance };
+            });
+
+            return { track: track, totalDistance: total, stations: stationsWithDist };
         }
 
-        const m45SnappedStops = M45_OFFICIAL_STOPS.map(rawSt => {
-            let closestPt = m45Track[0];
-            let minDist = Infinity;
-            m45Track.forEach(trackPt => {
-                const d = getDistanceMeters(trackPt.coords, rawSt.coords);
-                if (d < minDist) {
-                    minDist = d;
-                    closestPt = trackPt;
+        // ========================================================
+        // 6. COKLU SUNUCU VE YEDEKLEMELI (FALLBACK) DURAK PANOSU
+        // ========================================================
+        const STATION_LINES_MAP = {};
+        const STOP_ID_CACHE = {};
+        const ALL_LINE_NETWORKS = {};
+
+        function registerStationLine(stName, lineKey) {
+            if (!STATION_LINES_MAP[stName]) {
+                STATION_LINES_MAP[stName] = [];
+            }
+            if (STATION_LINES_MAP[stName].indexOf(lineKey) === -1) {
+                STATION_LINES_MAP[stName].push(lineKey);
+            }
+        }
+
+        function formatClockHM(isoOrDate) {
+            const d = new Date(isoOrDate);
+            if (isNaN(d.getTime())) return "--:--";
+            const hh = String(d.getHours()).padStart(2, '0');
+            const mm = String(d.getMinutes()).padStart(2, '0');
+            return hh + ":" + mm;
+        }
+
+        function formatDelayBadge(delaySeconds) {
+            if (delaySeconds === null || delaySeconds === undefined || delaySeconds === 0) {
+                return '<span class="dep-delay-zero">(+0)</span>';
+            }
+            const sign = delaySeconds > 0 ? "+" : "-";
+            const absSec = Math.abs(delaySeconds);
+            if (absSec >= 60) {
+                const mins = Math.round(absSec / 60);
+                return '<span class="dep-delay-red">' + sign + mins + ' dk</span>';
+            }
+            return '<span class="dep-delay-red">' + sign + absSec + ' sn</span>';
+        }
+
+        // 4 Katmanli API Fetch Motoru: BVG -> VBB -> CorsProxy -> AllOrigins
+        async function fetchBVGJsonWithFallback(apiPath) {
+            const endpoints = [
+                "https://v6.bvg.transport.rest" + apiPath,
+                "https://v6.vbb.transport.rest" + apiPath,
+                "https://corsproxy.io/?" + encodeURIComponent("https://v6.bvg.transport.rest" + apiPath),
+                "https://api.allorigins.win/raw?url=" + encodeURIComponent("https://v6.bvg.transport.rest" + apiPath)
+            ];
+
+            for (let i = 0; i < endpoints.length; i++) {
+                try {
+                    const controller = new AbortController();
+                    const timer = setTimeout(function() { controller.abort(); }, 4500);
+                    const res = await fetch(endpoints[i], { signal: controller.signal });
+                    clearTimeout(timer);
+                    if (res.ok) {
+                        return await res.json();
+                    }
+                } catch (e) {
+                    // Siradaki yedek sunucuya gec
+                }
+            }
+            throw new Error("Sunuculara erisilemedi");
+        }
+
+        // Haritadaki mevcut araclardan o duraga yaklasan en yakin 2 araci hesaplayan yerel motor
+        function getSimulatedDeparturesForStation(stName, lineKey) {
+            const net = ALL_LINE_NETWORKS[lineKey];
+            if (!net) return [];
+
+            const stObj = net.stations.find(function(s) {
+                return s.name === stName || stName.indexOf(s.name) !== -1 || s.name.indexOf(stName) !== -1;
+            });
+            if (!stObj) return [];
+
+            const targetDist = stObj.trackDistance;
+            const speedMps = (lineKey === "M45") ? (24 * 1000 / 3600) : (33 * 1000 / 3600);
+            const delaySec = Number(LIVE_LINE_DELAYS[lineKey]) || 0;
+            const nowMs = Date.now();
+            const upcoming = [];
+
+            fleet.forEach(function(v) {
+                if (v.lineKey !== lineKey) return;
+
+                let distRemaining = 0;
+                if (v.direction === 1) {
+                    if (v.currentDistance <= targetDist) {
+                        distRemaining = targetDist - v.currentDistance;
+                    } else {
+                        distRemaining = (net.totalDistance - v.currentDistance) + (net.totalDistance - targetDist);
+                    }
+                } else {
+                    if (v.currentDistance >= targetDist) {
+                        distRemaining = v.currentDistance - targetDist;
+                    } else {
+                        distRemaining = v.currentDistance + targetDist;
+                    }
+                }
+
+                const etaSec = (distRemaining / speedMps) + 25;
+                upcoming.push({
+                    direction: v.targetTerminal,
+                    whenStr: new Date(nowMs + etaSec * 1000).toISOString(),
+                    delaySec: delaySec,
+                    etaSec: etaSec
+                });
+            });
+
+            upcoming.sort(function(a, b) { return a.etaSec - b.etaSec; });
+            return upcoming.slice(0, 2);
+        }
+
+        // Istasyona tiklandiginda calisan ana fonksiyon
+        async function openStationDeparturePopup(stName, coords) {
+            selectedVehicle = null;
+            const linesAtStation = STATION_LINES_MAP[stName] || [];
+
+            let loadingHTML = '<div class="station-popup">' +
+                '<div class="station-popup-header"><span>' + stName + '</span></div>' +
+                '<div style="color:#64748b; padding:6px 0;">BVG canli seferleri cekiliyor...</div>' +
+            '</div>';
+
+            sharedPopup.setLatLng(coords).setContent(loadingHTML).openOn(map);
+
+            let groupedByLine = {};
+            linesAtStation.forEach(function(ln) {
+                groupedByLine[ln] = [];
+            });
+
+            let isLiveAPI = false;
+
+            try {
+                let stopId = STOP_ID_CACHE[stName];
+
+                if (!stopId) {
+                    // Koordinata en yakin BVG duragini dogrudan bul (/locations/nearby)
+                    const nearbyPath = "/locations/nearby?latitude=" + coords[0] + "&longitude=" + coords[1] + "&results=5&distance=400";
+                    const locData = await fetchBVGJsonWithFallback(nearbyPath);
+                    if (Array.isArray(locData) && locData.length > 0) {
+                        stopId = locData[0].id;
+                        STOP_ID_CACHE[stName] = stopId;
+                    }
+                }
+
+                if (stopId) {
+                    const depPath = "/stops/" + encodeURIComponent(stopId) + "/departures?duration=60&results=80&remarks=false";
+                    const depData = await fetchBVGJsonWithFallback(depPath);
+                    const allDeps = Array.isArray(depData) ? depData : (depData.departures || []);
+                    const nowMs = Date.now();
+
+                    allDeps.forEach(function(dep) {
+                        if (!dep.line || !dep.line.name) return;
+                        const lName = dep.line.name.toUpperCase();
+                        if (groupedByLine[lName] !== undefined && groupedByLine[lName].length < 2) {
+                            const whenStr = dep.when || dep.plannedWhen;
+                            if (!whenStr) return;
+                            const depMs = new Date(whenStr).getTime();
+                            if (depMs < nowMs - 30000) return;
+
+                            groupedByLine[lName].push({
+                                direction: dep.direction || "Yön Bilgisi",
+                                whenStr: whenStr,
+                                delaySec: dep.delay
+                            });
+
+                            if (dep.delay !== null && dep.delay !== undefined) {
+                                LIVE_LINE_DELAYS[lName] = Number(dep.delay) || 0;
+                            }
+                            isLiveAPI = true;
+                        }
+                    });
+                }
+            } catch (err) {
+                // Sunuculara ulasilamadiysa asagida yerel radar devreye girer
+            }
+
+            // Eger API'den o hat icin veri gelmediyse veya yerel dosyada CORS engeli varsa haritadaki araclari goster
+            linesAtStation.forEach(function(ln) {
+                if (!groupedByLine[ln] || groupedByLine[ln].length === 0) {
+                    groupedByLine[ln] = getSimulatedDeparturesForStation(stName, ln);
                 }
             });
-            return { name: rawSt.name, coords: closestPt.coords, trackDistance: closestPt.distance };
-        });
 
-        m45SnappedStops.sort((a, b) => a.trackDistance - b.trackDistance);
-        LINE_NETWORKS["M45"] = { track: m45Track, totalDistance: m45TotalDist, stations: m45SnappedStops };
+            const sourceTag = isLiveAPI 
+                ? '<span style="font-size:10px; color:#10b981; font-weight:600;">● BVG Canli API</span>'
+                : '<span style="font-size:10px; color:#0284c7; font-weight:600;">● Radar Tahmini</span>';
 
-        L.polyline(M45_EXACT_PATH, {
-            color: "#9333ea", weight: 3.5, opacity: 0.9, dashArray: '6, 6'
-        }).addTo(map);
+            let contentHTML = '<div class="station-popup">' +
+                '<div class="station-popup-header">' +
+                    '<span>' + stName + '</span>' +
+                    sourceTag +
+                '</div>';
 
-        m45SnappedStops.forEach(st => {
-            L.circleMarker(st.coords, {
-                radius: 3.2, fillColor: "#ffffff", color: "#9333ea", weight: 1.8, opacity: 1, fillOpacity: 1, className: "station-node"
-            }).bindPopup(`<b>[M45] ${st.name}</b>`).addTo(map);
-        });
+            linesAtStation.forEach(function(ln) {
+                const color = LINE_COLORS[ln] || "#475569";
+                const list = groupedByLine[ln] || [];
 
-        const busBadge = document.createElement('span');
-        busBadge.className = 'line-tag';
-        busBadge.style.backgroundColor = "#9333ea";
-        busBadge.innerText = 'M45';
-        badgesContainer.appendChild(busBadge);
+                contentHTML += '<div class="station-line-group">' +
+                    '<div class="station-line-title">' +
+                        '<span class="vehicle-badge" style="background:' + color + ';">' + ln + '</span>' +
+                        '<span style="font-size:10.5px; color:#64748b; font-weight:600;">Siradaki 2 Arac</span>' +
+                    '</div>';
+
+                if (list.length === 0) {
+                    contentHTML += '<div style="font-size:11px; color:#94a3b8;">Sefer bulunamadi.</div>';
+                } else {
+                    list.forEach(function(item) {
+                        const hm = formatClockHM(item.whenStr);
+                        const delayHTML = formatDelayBadge(item.delaySec);
+                        contentHTML += '<div class="dep-item">' +
+                            '<span class="dep-dir">&rarr; ' + item.direction + '</span>' +
+                            '<div class="dep-time-box">' +
+                                '<span class="dep-time-green">' + hm + '</span>' +
+                                delayHTML +
+                            '</div>' +
+                        '</div>';
+                    });
+                }
+                contentHTML += '</div>';
+            });
+
+            contentHTML += '</div>';
+            sharedPopup.setContent(contentHTML);
+        }
 
         // ========================================================
-        // 8. TIKLANABİLİR İNTERAKTİF ARAÇ SINIFLARI
+        // 7. TIKLAMA BILGI KARTI DESTEKLI ARAC SINIFLARI
         // ========================================================
         const LIVE_LINE_DELAYS = {};
-        const sharedPopup = L.popup({ className: 'custom-vehicle-popup' });
+        const sharedPopup = L.popup({ className: 'custom-vehicle-popup', autoPan: false });
         let selectedVehicle = null;
+        let lastPopupUpdateSec = -1;
 
         function formatRemainingTime(seconds) {
-            if (seconds <= 0) return "Şimdi varıyor";
+            if (seconds <= 0) return "Simdi";
             const m = Math.floor(seconds / 60);
             const s = Math.floor(seconds % 60);
-            return m > 0 ? `${m} dk ${s} sn` : `${s} sn`;
+            return m > 0 ? (m + " dk " + s + " sn") : (s + " sn");
         }
 
-        class InteractiveLiveTrain {
-            constructor(id, lineKey, network, color, staggerSeconds, roundTripSeconds) {
+        class LiveSyncTrain {
+            constructor(id, lineKey, trackNetwork, color, staggerSeconds, roundTripSeconds) {
                 this.id = id;
                 this.lineKey = lineKey;
-                this.network = network;
+                this.network = trackNetwork;
                 this.color = color;
+                this.carCount = 6;
+                
                 this.staggerSeconds = staggerSeconds;
                 this.roundTripSeconds = roundTripSeconds;
                 this.oneWaySeconds = roundTripSeconds / 2;
 
-                this.carCount = 6;
                 this.carriageLength = 15.0;
                 this.carriageWidth = 3.0;
                 this.unitSpacing = 16.2;
-                this.totalLength = this.carCount * this.unitSpacing;
+                this.totalTrainLength = this.carCount * this.unitSpacing;
 
                 this.currentDistance = 0;
                 this.direction = 1;
@@ -828,29 +1241,49 @@
                 this.targetTerminal = "";
 
                 this.markers = [];
+                this.createCarriages();
+
+                this.capsuleBorder = L.polyline([], {
+                    color: '#ffffff',
+                    weight: 8,
+                    opacity: 0.95,
+                    lineCap: 'round',
+                    lineJoin: 'round'
+                }).addTo(map);
+
+                this.capsuleCore = L.polyline([], {
+                    color: this.color,
+                    weight: 5,
+                    opacity: 1.0,
+                    lineCap: 'round',
+                    lineJoin: 'round'
+                }).addTo(map);
+
+                const self = this;
+                this.capsuleBorder.on('click', function() { self.openInfoPopup(); });
+                this.capsuleCore.on('click', function() { self.openInfoPopup(); });
+            }
+
+            createCarriages() {
+                const self = this;
                 for (let i = 0; i < this.carCount; i++) {
                     const icon = L.divIcon({
                         className: 'carriage-container',
                         iconSize: [0, 0],
-                        html: `<svg style="overflow: visible; pointer-events: none;">
-                                   <rect class="train-carriage" rx="2" ry="2" fill="${this.color}" stroke="#ffffff" stroke-width="1.4" />
-                               </svg>`
+                        html: '<svg style="overflow: visible; pointer-events: none;">' +
+                              '<rect class="train-carriage" rx="2" ry="2" fill="' + this.color + '" stroke="#ffffff" stroke-width="1.4" style="filter: drop-shadow(0 1px 3px rgba(0,0,0,0.35));" />' +
+                              '</svg>'
                     });
-                    const marker = L.marker([0, 0], { icon: icon }).addTo(map);
-                    marker.on('click', (e) => this.openInfoPopup(e));
+                    const marker = L.marker(this.network.track[0].coords, { icon: icon }).addTo(map);
+                    marker.on('click', function() { self.openInfoPopup(); });
                     this.markers.push(marker);
                 }
-
-                this.capsuleBorder = L.polyline([], { color: '#ffffff', weight: 8, opacity: 0.95, lineCap: 'round' }).addTo(map);
-                this.capsuleCore = L.polyline([], { color: this.color, weight: 5, opacity: 1.0, lineCap: 'round' }).addTo(map);
-
-                this.capsuleBorder.on('click', (e) => this.openInfoPopup(e));
-                this.capsuleCore.on('click', (e) => this.openInfoPopup(e));
             }
 
-            openInfoPopup(e) {
+            openInfoPopup() {
                 selectedVehicle = this;
-                const pos = getPointOnTrack(this.network, this.currentDistance);
+                lastPopupUpdateSec = -1;
+                const pos = this.getPointAtDistance(this.currentDistance);
                 sharedPopup
                     .setLatLng(pos)
                     .setContent(this.generatePopupHTML())
@@ -858,58 +1291,82 @@
             }
 
             generatePopupHTML() {
-                const delay = LIVE_LINE_DELAYS[this.lineKey] || 0;
-                const delayStr = delay > 0 ? `<span style="color:#ef4444;">+${Math.round(delay)} sn rötar</span>` : `<span style="color:#10b981;">Zamanında</span>`;
+                const delay = Math.round(LIVE_LINE_DELAYS[this.lineKey] || 0);
+                const delayStr = delay !== 0 
+                    ? '<span class="dep-delay-red">' + (delay > 0 ? '+' : '') + delay + ' sn</span>' 
+                    : '<span style="color:#10b981;">Zamaninda</span>';
+                
                 const statusBadge = this.isDwelling 
-                    ? `<span class="vehicle-status-tag status-dwell">Durakta Bekliyor</span>` 
-                    : `<span class="vehicle-status-tag status-run">Seyir Halinde</span>`;
+                    ? '<span class="vehicle-status-tag status-dwell">Durakta Bekliyor</span>' 
+                    : '<span class="vehicle-status-tag status-run">Seyir Halinde</span>';
 
-                return `
-                    <div class="vehicle-popup">
-                        <div class="vehicle-popup-header">
-                            <div>
-                                <span class="vehicle-badge" style="background:${this.color};">${this.lineKey}</span>
-                                <b>&rarr; ${this.targetTerminal}</b>
-                            </div>
-                            ${statusBadge}
-                        </div>
-                        <div class="vehicle-row">
-                            <span class="vehicle-row-label">Önceki Durak:</span>
-                            <span class="vehicle-row-val">${this.prevStationName}</span>
-                        </div>
-                        <div class="vehicle-row">
-                            <span class="vehicle-row-label">Sonraki Durak:</span>
-                            <span class="vehicle-row-val" style="color:#0284c7;">${this.nextStationName}</span>
-                        </div>
-                        <div class="vehicle-row">
-                            <span class="vehicle-row-label">Varışa Kalan:</span>
-                            <span class="vehicle-row-val eta-val">${formatRemainingTime(this.etaSeconds)}</span>
-                        </div>
-                        <div class="vehicle-row" style="border-top:1px dashed #cbd5e1; padding-top:4px; margin-top:4px;">
-                            <span class="vehicle-row-label">Canlı Tarife:</span>
-                            <span class="vehicle-row-val">${delayStr}</span>
-                        </div>
-                    </div>
-                `;
+                const etaLabel = this.isDwelling ? "Kalkisa Kalan:" : "Varisa Kalan:";
+                const prevLabel = this.isDwelling ? "Bulundugu Durak:" : "Onceki Durak:";
+
+                const arrivalDate = new Date(Date.now() + this.etaSeconds * 1000);
+                const arrTimeStr = arrivalDate.toTimeString().split(' ')[0];
+
+                return '<div class="vehicle-popup">' +
+                    '<div class="vehicle-popup-header">' +
+                        '<div><span class="vehicle-badge" style="background:' + this.color + ';">' + this.lineKey + '</span> <b>&rarr; ' + this.targetTerminal + '</b></div>' +
+                        statusBadge +
+                    '</div>' +
+                    '<div class="vehicle-row"><span class="vehicle-row-label">' + prevLabel + '</span><span class="vehicle-row-val">' + this.prevStationName + '</span></div>' +
+                    '<div class="vehicle-row"><span class="vehicle-row-label">Sonraki Durak:</span><span class="vehicle-row-val" style="color:#0284c7;">' + this.nextStationName + '</span></div>' +
+                    '<div class="vehicle-row"><span class="vehicle-row-label">' + etaLabel + '</span><span class="vehicle-row-val eta-val">' + formatRemainingTime(this.etaSeconds) + ' <span class="dep-time-green">' + arrTimeStr + '</span></span></div>' +
+                    '<div class="vehicle-row" style="border-top:1px dashed #cbd5e1; padding-top:4px; margin-top:4px;"><span class="vehicle-row-label">Hat Gecikmesi:</span><span class="vehicle-row-val">' + delayStr + '</span></div>' +
+                '</div>';
             }
 
-            update(nowEpochSec) {
-                const liveDelay = LIVE_LINE_DELAYS[this.lineKey] || 0;
-                const effectiveEpoch = nowEpochSec - liveDelay;
-                const timeInCycle = (effectiveEpoch + this.staggerSeconds) % this.roundTripSeconds;
-
-                let stationsList = this.network.stations;
-                let isForward = (timeInCycle < this.oneWaySeconds);
-                let localTime = isForward ? timeInCycle : (timeInCycle - this.oneWaySeconds);
-
-                if (!isForward) {
-                    stationsList = [...this.network.stations].reverse();
+            getPointAtDistance(d) {
+                let target = Math.max(0, Math.min(d, this.network.totalDistance));
+                const track = this.network.track;
+                let low = 0, high = track.length - 1;
+                while (low <= high) {
+                    let mid = Math.floor((low + high) / 2);
+                    if (track[mid].distance < target) low = mid + 1;
+                    else high = mid - 1;
                 }
+                const idx = Math.max(1, Math.min(low, track.length - 1));
+                const p1 = track[idx - 1];
+                const p2 = track[idx];
+                const span = p2.distance - p1.distance;
+                const factor = span === 0 ? 0 : (target - p1.distance) / span;
+
+                return [
+                    p1.coords[0] + (p2.coords[0] - p1.coords[0]) * factor,
+                    p1.coords[1] + (p2.coords[1] - p1.coords[1]) * factor
+                ];
+            }
+
+            getTrackSegment(startDist, endDist) {
+                const s = Math.min(startDist, endDist);
+                const e = Math.max(startDist, endDist);
+                const points = [this.getPointAtDistance(s)];
+                
+                for (let i = 0; i < this.network.track.length; i++) {
+                    const pt = this.network.track[i];
+                    if (pt.distance > s && pt.distance < e) {
+                        points.push(pt.coords);
+                    }
+                }
+                points.push(this.getPointAtDistance(e));
+                return points;
+            }
+
+            updateTime(epochSeconds) {
+                const delay = LIVE_LINE_DELAYS[this.lineKey] || 0;
+                const effectiveEpoch = epochSeconds - delay;
+                const timeInCycle = ((effectiveEpoch + this.staggerSeconds) % this.roundTripSeconds + this.roundTripSeconds) % this.roundTripSeconds;
+                
+                const isForward = (timeInCycle < this.oneWaySeconds);
+                const localTime = isForward ? timeInCycle : (timeInCycle - this.oneWaySeconds);
+                const activeSchedule = isForward ? this.network.forwardSchedule : this.network.backwardSchedule;
 
                 this.direction = isForward ? 1 : -1;
-                this.targetTerminal = stationsList[stationsList.length - 1].name;
+                this.targetTerminal = isForward ? this.network.forwardTerminal : this.network.backwardTerminal;
 
-                const res = calculateScheduledProgress(stationsList, this.network.totalDistance, this.oneWaySeconds, this.oneWaySeconds, localTime, 20);
+                const res = querySchedule(activeSchedule, localTime);
                 this.currentDistance = res.distance;
                 this.isDwelling = res.isDwelling;
                 this.prevStationName = res.prevStation;
@@ -919,8 +1376,13 @@
                 this.render();
 
                 if (selectedVehicle === this && sharedPopup.isOpen()) {
-                    const pos = getPointOnTrack(this.network, this.currentDistance);
-                    sharedPopup.setLatLng(pos).setContent(this.generatePopupHTML());
+                    const pos = this.getPointAtDistance(this.currentDistance);
+                    sharedPopup.setLatLng(pos);
+                    const wholeSec = Math.floor(epochSeconds);
+                    if (wholeSec !== lastPopupUpdateSec) {
+                        lastPopupUpdateSec = wholeSec;
+                        sharedPopup.setContent(this.generatePopupHTML());
+                    }
                 }
             }
 
@@ -928,61 +1390,72 @@
                 const zoom = map.getZoom();
                 const centerLat = this.network.track[0].coords[0];
                 const metersPerPixel = (40075016.686 * Math.abs(Math.cos(centerLat * Math.PI / 180))) / Math.pow(2, zoom + 8);
-                const pos = getPointOnTrack(this.network, this.currentDistance);
-                const leadPos = getPointOnTrack(this.network, this.currentDistance + (1.0 * this.direction));
-                const angle = getBearing(pos, leadPos);
+                
+                const headDist = this.currentDistance;
+                const tailDist = headDist - (this.totalTrainLength * this.direction);
 
                 if (zoom >= 15.25) {
                     this.capsuleBorder.setStyle({ opacity: 0 });
                     this.capsuleCore.setStyle({ opacity: 0 });
-                    const pixLen = Math.max(14, 15.0 / metersPerPixel);
-                    const pixWid = Math.max(5.5, 3.0 / metersPerPixel);
+
+                    const pixLength = Math.max(14, this.carriageLength / metersPerPixel);
+                    const pixWidth = Math.max(5.5, this.carriageWidth / metersPerPixel);
 
                     for (let i = 0; i < this.carCount; i++) {
                         const carDist = this.currentDistance - (i * this.unitSpacing * this.direction);
-                        const cPos = getPointOnTrack(this.network, carDist);
-                        this.markers[i].setLatLng(cPos);
-                        const mEl = this.markers[i].getElement();
-                        if (mEl) {
-                            mEl.style.display = 'block';
-                            const rect = mEl.querySelector('rect');
+                        const centerPos = this.getPointAtDistance(carDist);
+                        const leadPos = this.getPointAtDistance(carDist + (1.0 * this.direction));
+                        const angle = getBearing(centerPos, leadPos);
+
+                        this.markers[i].setLatLng(centerPos);
+                        const markerEl = this.markers[i].getElement();
+                        if (markerEl) {
+                            markerEl.style.display = 'block';
+                            const rect = markerEl.querySelector('rect');
                             if (rect) {
-                                rect.setAttribute('width', pixWid);
-                                rect.setAttribute('height', pixLen);
-                                rect.setAttribute('x', -pixWid / 2);
-                                rect.setAttribute('y', -pixLen / 2);
-                                rect.style.transform = `rotate(${angle}deg)`;
+                                rect.setAttribute('width', pixWidth);
+                                rect.setAttribute('height', pixLength);
+                                rect.setAttribute('x', -pixWidth / 2);
+                                rect.setAttribute('y', -pixLength / 2);
+                                rect.style.transform = 'rotate(' + angle + 'deg)';
+                                rect.style.transformOrigin = '0 0';
                             }
                         }
                     }
                 } else {
                     for (let i = 0; i < this.carCount; i++) {
-                        const mEl = this.markers[i].getElement();
-                        if (mEl) mEl.style.display = 'none';
+                        const markerEl = this.markers[i].getElement();
+                        if (markerEl) markerEl.style.display = 'none';
                     }
-                    const tailDist = this.currentDistance - (this.totalLength * this.direction);
-                    const seg = [getPointOnTrack(this.network, tailDist), pos];
+
+                    const segmentCoords = this.getTrackSegment(tailDist, headDist);
                     const coreWidth = Math.max(3.5, Math.min(8.5, (zoom - 10) * 1.5 + 2));
-                    this.capsuleBorder.setLatLngs(seg);
-                    this.capsuleBorder.setStyle({ opacity: 0.95, weight: coreWidth + 2.5 });
-                    this.capsuleCore.setLatLngs(seg);
+                    const borderWidth = coreWidth + 2.5;
+
+                    this.capsuleBorder.setLatLngs(segmentCoords);
+                    this.capsuleBorder.setStyle({ opacity: 0.95, weight: borderWidth });
+
+                    this.capsuleCore.setLatLngs(segmentCoords);
                     this.capsuleCore.setStyle({ opacity: 1.0, weight: coreWidth });
                 }
             }
         }
 
-        class InteractiveLiveBus {
-            constructor(id, lineKey, network, color, staggerSeconds, roundTripSeconds) {
+        class LiveSyncBus {
+            constructor(id, lineData, trackNetwork, staggerSeconds, roundTripSeconds) {
                 this.id = id;
-                this.lineKey = lineKey;
-                this.network = network;
-                this.color = color;
+                this.lineKey = "M45";
+                this.lineData = lineData;
+                this.network = trackNetwork;
+                this.color = lineData.color;
+                
                 this.staggerSeconds = staggerSeconds;
                 this.roundTripSeconds = roundTripSeconds;
                 this.oneWaySeconds = roundTripSeconds / 2;
 
                 this.busLength = 36.0;
                 this.busWidth = 6.0;
+
                 this.currentDistance = 0;
                 this.direction = 1;
                 this.isDwelling = false;
@@ -994,22 +1467,38 @@
                 const icon = L.divIcon({
                     className: 'bus-container',
                     iconSize: [0, 0],
-                    html: `<svg style="overflow: visible; pointer-events: none;">
-                               <rect class="bus-body" rx="3" ry="3" fill="${this.color}" stroke="#ffffff" stroke-width="2.0" />
-                           </svg>`
+                    html: '<svg style="overflow: visible; pointer-events: none;">' +
+                          '<rect class="bus-body" rx="3" ry="3" fill="' + this.color + '" stroke="#ffffff" stroke-width="2.0" style="filter: drop-shadow(0 2px 4px rgba(0,0,0,0.5));" />' +
+                          '</svg>'
                 });
-                this.marker = L.marker([0, 0], { icon: icon }).addTo(map);
-                this.capsuleBorder = L.polyline([], { color: '#ffffff', weight: 8, opacity: 0.95, lineCap: 'round' }).addTo(map);
-                this.capsuleCore = L.polyline([], { color: this.color, weight: 5, opacity: 1.0, lineCap: 'round' }).addTo(map);
+                this.marker = L.marker(this.network.track[0].coords, { icon: icon }).addTo(map);
 
-                this.marker.on('click', (e) => this.openInfoPopup(e));
-                this.capsuleBorder.on('click', (e) => this.openInfoPopup(e));
-                this.capsuleCore.on('click', (e) => this.openInfoPopup(e));
+                this.capsuleBorder = L.polyline([], {
+                    color: '#ffffff',
+                    weight: 8.0,
+                    opacity: 0.95,
+                    lineCap: 'round',
+                    lineJoin: 'round'
+                }).addTo(map);
+
+                this.capsuleCore = L.polyline([], {
+                    color: this.color,
+                    weight: 5.0,
+                    opacity: 1.0,
+                    lineCap: 'round',
+                    lineJoin: 'round'
+                }).addTo(map);
+
+                const self = this;
+                this.marker.on('click', function() { self.openInfoPopup(); });
+                this.capsuleBorder.on('click', function() { self.openInfoPopup(); });
+                this.capsuleCore.on('click', function() { self.openInfoPopup(); });
             }
 
-            openInfoPopup(e) {
+            openInfoPopup() {
                 selectedVehicle = this;
-                const pos = getPointOnTrack(this.network, this.currentDistance);
+                lastPopupUpdateSec = -1;
+                const pos = this.getPointAtDistance(this.currentDistance);
                 sharedPopup
                     .setLatLng(pos)
                     .setContent(this.generatePopupHTML())
@@ -1017,58 +1506,82 @@
             }
 
             generatePopupHTML() {
-                const delay = LIVE_LINE_DELAYS["M45"] || 0;
-                const delayStr = delay > 0 ? `<span style="color:#ef4444;">+${Math.round(delay)} sn rötar</span>` : `<span style="color:#10b981;">Zamanında</span>`;
+                const delay = Math.round(LIVE_LINE_DELAYS["M45"] || 0);
+                const delayStr = delay !== 0 
+                    ? '<span class="dep-delay-red">' + (delay > 0 ? '+' : '') + delay + ' sn</span>' 
+                    : '<span style="color:#10b981;">Zamaninda</span>';
+                
                 const statusBadge = this.isDwelling 
-                    ? `<span class="vehicle-status-tag status-dwell">Durakta Bekliyor</span>` 
-                    : `<span class="vehicle-status-tag status-run">Seyir Halinde</span>`;
+                    ? '<span class="vehicle-status-tag status-dwell">Durakta Bekliyor</span>' 
+                    : '<span class="vehicle-status-tag status-run">Seyir Halinde</span>';
 
-                return `
-                    <div class="vehicle-popup">
-                        <div class="vehicle-popup-header">
-                            <div>
-                                <span class="vehicle-badge" style="background:${this.color};">${this.lineKey}</span>
-                                <b>&rarr; ${this.targetTerminal}</b>
-                            </div>
-                            ${statusBadge}
-                        </div>
-                        <div class="vehicle-row">
-                            <span class="vehicle-row-label">Önceki Durak:</span>
-                            <span class="vehicle-row-val">${this.prevStationName}</span>
-                        </div>
-                        <div class="vehicle-row">
-                            <span class="vehicle-row-label">Sonraki Durak:</span>
-                            <span class="vehicle-row-val" style="color:#0284c7;">${this.nextStationName}</span>
-                        </div>
-                        <div class="vehicle-row">
-                            <span class="vehicle-row-label">Varışa Kalan:</span>
-                            <span class="vehicle-row-val eta-val">${formatRemainingTime(this.etaSeconds)}</span>
-                        </div>
-                        <div class="vehicle-row" style="border-top:1px dashed #cbd5e1; padding-top:4px; margin-top:4px;">
-                            <span class="vehicle-row-label">Canlı Rötar:</span>
-                            <span class="vehicle-row-val">${delayStr}</span>
-                        </div>
-                    </div>
-                `;
+                const etaLabel = this.isDwelling ? "Kalkisa Kalan:" : "Varisa Kalan:";
+                const prevLabel = this.isDwelling ? "Bulundugu Durak:" : "Onceki Durak:";
+
+                const arrivalDate = new Date(Date.now() + this.etaSeconds * 1000);
+                const arrTimeStr = arrivalDate.toTimeString().split(' ')[0];
+
+                return '<div class="vehicle-popup">' +
+                    '<div class="vehicle-popup-header">' +
+                        '<div><span class="vehicle-badge" style="background:' + this.color + ';">M45</span> <b>&rarr; ' + this.targetTerminal + '</b></div>' +
+                        statusBadge +
+                    '</div>' +
+                    '<div class="vehicle-row"><span class="vehicle-row-label">' + prevLabel + '</span><span class="vehicle-row-val">' + this.prevStationName + '</span></div>' +
+                    '<div class="vehicle-row"><span class="vehicle-row-label">Sonraki Durak:</span><span class="vehicle-row-val" style="color:#0284c7;">' + this.nextStationName + '</span></div>' +
+                    '<div class="vehicle-row"><span class="vehicle-row-label">' + etaLabel + '</span><span class="vehicle-row-val eta-val">' + formatRemainingTime(this.etaSeconds) + ' <span class="dep-time-green">' + arrTimeStr + '</span></span></div>' +
+                    '<div class="vehicle-row" style="border-top:1px dashed #cbd5e1; padding-top:4px; margin-top:4px;"><span class="vehicle-row-label">Hat Gecikmesi:</span><span class="vehicle-row-val">' + delayStr + '</span></div>' +
+                '</div>';
             }
 
-            update(nowEpochSec) {
-                const liveDelay = LIVE_LINE_DELAYS["M45"] || 0;
-                const effectiveEpoch = nowEpochSec - liveDelay;
-                const timeInCycle = (effectiveEpoch + this.staggerSeconds) % this.roundTripSeconds;
-
-                let stationsList = this.network.stations;
-                let isForward = (timeInCycle < this.oneWaySeconds);
-                let localTime = isForward ? timeInCycle : (timeInCycle - this.oneWaySeconds);
-
-                if (!isForward) {
-                    stationsList = [...this.network.stations].reverse();
+            getPointAtDistance(d) {
+                let target = Math.max(0, Math.min(d, this.network.totalDistance));
+                const track = this.network.track;
+                let low = 0, high = track.length - 1;
+                while (low <= high) {
+                    let mid = Math.floor((low + high) / 2);
+                    if (track[mid].distance < target) low = mid + 1;
+                    else high = mid - 1;
                 }
+                const idx = Math.max(1, Math.min(low, track.length - 1));
+                const p1 = track[idx - 1];
+                const p2 = track[idx];
+                const span = p2.distance - p1.distance;
+                const factor = span === 0 ? 0 : (target - p1.distance) / span;
+
+                return [
+                    p1.coords[0] + (p2.coords[0] - p1.coords[0]) * factor,
+                    p1.coords[1] + (p2.coords[1] - p1.coords[1]) * factor
+                ];
+            }
+
+            getTrackSegment(startDist, endDist) {
+                const s = Math.min(startDist, endDist);
+                const e = Math.max(startDist, endDist);
+                const points = [this.getPointAtDistance(s)];
+                
+                for (let i = 0; i < this.network.track.length; i++) {
+                    const pt = this.network.track[i];
+                    if (pt.distance > s && pt.distance < e) {
+                        points.push(pt.coords);
+                    }
+                }
+                points.push(this.getPointAtDistance(e));
+                return points;
+            }
+
+            updateTime(epochSeconds) {
+                const delay = LIVE_LINE_DELAYS["M45"] || 0;
+                const effectiveEpoch = epochSeconds - delay;
+                const timeInCycle = ((effectiveEpoch + this.staggerSeconds) % this.roundTripSeconds + this.roundTripSeconds) % this.roundTripSeconds;
+                
+                const isForward = (timeInCycle < this.oneWaySeconds);
+                const localTime = isForward ? timeInCycle : (timeInCycle - this.oneWaySeconds);
+                const activeSchedule = isForward ? this.network.forwardSchedule : this.network.backwardSchedule;
 
                 this.direction = isForward ? 1 : -1;
-                this.targetTerminal = stationsList[stationsList.length - 1].name;
+                this.targetTerminal = isForward ? this.network.forwardTerminal : this.network.backwardTerminal;
 
-                const res = calculateScheduledProgress(stationsList, this.network.totalDistance, this.oneWaySeconds, this.oneWaySeconds, localTime, 18);
+                const res = querySchedule(activeSchedule, localTime);
                 this.currentDistance = res.distance;
                 this.isDwelling = res.isDwelling;
                 this.prevStationName = res.prevStation;
@@ -1078,8 +1591,13 @@
                 this.render();
 
                 if (selectedVehicle === this && sharedPopup.isOpen()) {
-                    const pos = getPointOnTrack(this.network, this.currentDistance);
-                    sharedPopup.setLatLng(pos).setContent(this.generatePopupHTML());
+                    const pos = this.getPointAtDistance(this.currentDistance);
+                    sharedPopup.setLatLng(pos);
+                    const wholeSec = Math.floor(epochSeconds);
+                    if (wholeSec !== lastPopupUpdateSec) {
+                        lastPopupUpdateSec = wholeSec;
+                        sharedPopup.setContent(this.generatePopupHTML());
+                    }
                 }
             }
 
@@ -1087,51 +1605,113 @@
                 const zoom = map.getZoom();
                 const centerLat = this.network.track[0].coords[0];
                 const metersPerPixel = (40075016.686 * Math.abs(Math.cos(centerLat * Math.PI / 180))) / Math.pow(2, zoom + 8);
-                const pos = getPointOnTrack(this.network, this.currentDistance);
-                const leadPos = getPointOnTrack(this.network, this.currentDistance + (1.0 * this.direction));
-                const angle = getBearing(pos, leadPos);
+
+                const centerPos = this.getPointAtDistance(this.currentDistance);
+                const leadPos = this.getPointAtDistance(this.currentDistance + (1.0 * this.direction));
+                const angle = getBearing(centerPos, leadPos);
 
                 if (zoom >= 14.5) {
                     this.capsuleBorder.setStyle({ opacity: 0 });
                     this.capsuleCore.setStyle({ opacity: 0 });
-                    this.marker.setLatLng(pos);
-                    const mEl = this.marker.getElement();
-                    if (mEl) {
-                        mEl.style.display = 'block';
-                        const pixLen = Math.max(16, this.busLength / metersPerPixel);
-                        const pixWid = Math.max(6.5, this.busWidth / metersPerPixel);
-                        const rect = mEl.querySelector('rect');
+
+                    const markerEl = this.marker.getElement();
+                    if (markerEl) {
+                        markerEl.style.display = 'block';
+                        const pixLength = Math.max(16, this.busLength / metersPerPixel);
+                        const pixWidth = Math.max(6.5, this.busWidth / metersPerPixel);
+
+                        this.marker.setLatLng(centerPos);
+                        const rect = markerEl.querySelector('rect');
                         if (rect) {
-                            rect.setAttribute('width', pixWid);
-                            rect.setAttribute('height', pixLen);
-                            rect.setAttribute('x', -pixWid / 2);
-                            rect.setAttribute('y', -pixLen / 2);
-                            rect.style.transform = `rotate(${angle}deg)`;
+                            rect.setAttribute('width', pixWidth);
+                            rect.setAttribute('height', pixLength);
+                            rect.setAttribute('x', -pixWidth / 2);
+                            rect.setAttribute('y', -pixLength / 2);
+                            rect.style.transform = 'rotate(' + angle + 'deg)';
+                            rect.style.transformOrigin = '0 0';
                         }
                     }
                 } else {
-                    const mEl = this.marker.getElement();
-                    if (mEl) mEl.style.display = 'none';
-                    const tailDist = this.currentDistance - (this.busLength * this.direction);
-                    const seg = [getPointOnTrack(this.network, tailDist), pos];
+                    const markerEl = this.marker.getElement();
+                    if (markerEl) markerEl.style.display = 'none';
+
+                    const headDist = this.currentDistance;
+                    const tailDist = headDist - (this.busLength * this.direction);
+                    const segment = this.getTrackSegment(tailDist, headDist);
+
                     const coreWidth = Math.max(3.5, Math.min(8.5, (zoom - 10) * 1.5 + 2.0));
-                    this.capsuleBorder.setLatLngs(seg);
-                    this.capsuleBorder.setStyle({ opacity: 0.95, weight: coreWidth + 2.5 });
-                    this.capsuleCore.setLatLngs(seg);
+                    const borderWidth = coreWidth + 2.5;
+
+                    this.capsuleBorder.setLatLngs(segment);
+                    this.capsuleBorder.setStyle({ opacity: 0.95, weight: borderWidth });
+
+                    this.capsuleCore.setLatLngs(segment);
                     this.capsuleCore.setStyle({ opacity: 1.0, weight: coreWidth });
                 }
             }
         }
 
         // ========================================================
-        // 9. FİLOLARI OLUŞTURMA VE BAĞLAMA
+        // 8. FILOYU VE DURAKLARI HARITAYA BAGLAMA
         // ========================================================
         const fleet = [];
+        const badgesContainer = document.getElementById('badges-container');
+        const uniqueStationNodes = {};
 
-        // Metro Araçları (U1-U9)
-        Object.keys(U_LINES).forEach(key => {
+        Object.keys(U_LINES).forEach(function(key) {
+            U_LINES[key].stations.forEach(function(st) {
+                registerStationLine(st.name, key);
+            });
+        });
+
+        M45_OFFICIAL_STOPS.forEach(function(st) {
+            registerStationLine(st.name, "M45");
+            Object.keys(KML_STATIONS).forEach(function(uStName) {
+                if (st.name.indexOf(uStName) !== -1) {
+                    STATION_LINES_MAP[uStName].forEach(function(uLine) {
+                        registerStationLine(st.name, uLine);
+                    });
+                    registerStationLine(uStName, "M45");
+                }
+            });
+        });
+
+        // Metro Agini Ciz
+        Object.keys(U_LINES).forEach(function(key) {
             const lineData = U_LINES[key];
-            const net = LINE_NETWORKS[key];
+            const net = buildMetroTrack(lineData.stations, 12, lineData.offsetMeters);
+            ALL_LINE_NETWORKS[key] = net;
+
+            const badge = document.createElement('span');
+            badge.className = 'line-tag';
+            badge.style.backgroundColor = lineData.color;
+            badge.innerText = key;
+            badgesContainer.appendChild(badge);
+
+            L.polyline(net.track.map(function(t) { return t.coords; }), {
+                color: lineData.color,
+                weight: 4.0,
+                opacity: 0.85
+            }).addTo(map);
+
+            lineData.stations.forEach(function(st) {
+                if (!uniqueStationNodes[st.name]) {
+                    uniqueStationNodes[st.name] = true;
+                    const marker = L.circleMarker(st.coords, {
+                        radius: 4.5,
+                        fillColor: "#ffffff",
+                        color: "#1e293b",
+                        weight: 2.0,
+                        opacity: 1,
+                        fillOpacity: 1,
+                        className: "station-node"
+                    }).addTo(map);
+
+                    marker.on('click', function() {
+                        openStationDeparturePopup(st.name, st.coords);
+                    });
+                }
+            });
 
             const oneWayMinutes = (net.totalDistance / (33 * 1000 / 60)) + (net.stations.length * 20 / 60);
             const trainsPerDir = Math.max(2, Math.round(oneWayMinutes / lineData.intervalMinutes));
@@ -1139,108 +1719,171 @@
             const oneWaySeconds = oneWayMinutes * 60;
             const roundTripSeconds = oneWaySeconds * 2;
 
+            net.forwardSchedule = buildLineSchedule(net.stations, net.totalDistance, oneWaySeconds, 20);
+            net.backwardSchedule = buildLineSchedule([...net.stations].reverse(), net.totalDistance, oneWaySeconds, 20);
+            net.forwardTerminal = net.stations[net.stations.length - 1].name;
+            net.backwardTerminal = net.stations[0].name;
+
             for (let i = 0; i < totalTrains; i++) {
                 const staggerSeconds = (i / totalTrains) * roundTripSeconds;
-                fleet.push(new InteractiveLiveTrain(`${key}-${i+1}`, key, net, lineData.color, staggerSeconds, roundTripSeconds));
+                fleet.push(new LiveSyncTrain(
+                    key + "-" + (i + 1),
+                    key,
+                    net,
+                    lineData.color,
+                    staggerSeconds,
+                    roundTripSeconds
+                ));
             }
         });
 
-        // M45 Otobüs Araçları (41 Resmi Durak ve Kesin 426 Noktalı Rota)
-        const m45Net = LINE_NETWORKS["M45"];
-        const m45OneWayMinutes = (m45Net.totalDistance / (24 * 1000 / 60)) + (m45Net.stations.length * 18 / 60);
-        const m45BusesPerDir = Math.max(3, Math.round(m45OneWayMinutes / 5));
+        // M45 Yol Agi ve Duraklar
+        const m45Track = [{ coords: M45_EXACT_PATH[0], distance: 0 }];
+        let m45TotalDist = 0;
+        for (let i = 1; i < M45_EXACT_PATH.length; i++) {
+            m45TotalDist += getDistanceMeters(M45_EXACT_PATH[i-1], M45_EXACT_PATH[i]);
+            m45Track.push({ coords: M45_EXACT_PATH[i], distance: m45TotalDist });
+        }
+
+        const m45SnappedStations = M45_OFFICIAL_STOPS.map(function(rawSt) {
+            let closestPt = m45Track[0];
+            let minDist = Infinity;
+            m45Track.forEach(function(trackPt) {
+                const d = getDistanceMeters(trackPt.coords, rawSt.coords);
+                if (d < minDist) {
+                    minDist = d;
+                    closestPt = trackPt;
+                }
+            });
+            return {
+                name: rawSt.name,
+                coords: closestPt.coords,
+                trackDistance: closestPt.distance
+            };
+        });
+
+        m45SnappedStations.sort(function(a, b) { return a.trackDistance - b.trackDistance; });
+
+        const m45Data = { color: "#9333ea", intervalMinutes: 5 };
+        const m45OneWayMinutes = (m45TotalDist / (24 * 1000 / 60)) + (m45SnappedStations.length * 18 / 60);
+        const m45OneWaySeconds = m45OneWayMinutes * 60;
+        const m45RoundTripSeconds = m45OneWaySeconds * 2;
+
+        const m45Network = {
+            track: m45Track,
+            totalDistance: m45TotalDist,
+            stations: m45SnappedStations,
+            forwardSchedule: buildLineSchedule(m45SnappedStations, m45TotalDist, m45OneWaySeconds, 18),
+            backwardSchedule: buildLineSchedule([...m45SnappedStations].reverse(), m45TotalDist, m45OneWaySeconds, 18),
+            forwardTerminal: m45SnappedStations[m45SnappedStations.length - 1].name,
+            backwardTerminal: m45SnappedStations[0].name
+        };
+        ALL_LINE_NETWORKS["M45"] = m45Network;
+
+        L.polyline(M45_EXACT_PATH, {
+            color: "#9333ea",
+            weight: 3.5,
+            opacity: 0.9,
+            dashArray: '6, 6'
+        }).addTo(map);
+
+        m45SnappedStations.forEach(function(st) {
+            const marker = L.circleMarker(st.coords, {
+                radius: 3.5,
+                fillColor: "#ffffff",
+                color: "#9333ea",
+                weight: 2.0,
+                opacity: 1,
+                fillOpacity: 1,
+                className: "station-node"
+            }).addTo(map);
+
+            marker.on('click', function() {
+                openStationDeparturePopup(st.name, st.coords);
+            });
+        });
+
+        const busBadge = document.createElement('span');
+        busBadge.className = 'line-tag';
+        busBadge.style.backgroundColor = "#9333ea";
+        busBadge.innerText = 'M45';
+        badgesContainer.appendChild(busBadge);
+
+        const m45BusesPerDir = Math.max(3, Math.round(m45OneWayMinutes / m45Data.intervalMinutes));
         const totalBuses = m45BusesPerDir * 2;
-        const m45RoundTripSeconds = m45OneWayMinutes * 60 * 2;
 
         for (let i = 0; i < totalBuses; i++) {
             const staggerSeconds = (i / totalBuses) * m45RoundTripSeconds;
-            fleet.push(new InteractiveLiveBus(`M45-${i+1}`, "M45", m45Net, "#9333ea", staggerSeconds, m45RoundTripSeconds));
+            fleet.push(new LiveSyncBus("M45-" + (i + 1), m45Data, m45Network, staggerSeconds, m45RoundTripSeconds));
         }
 
-        document.getElementById('fleet-count').innerText = `${fleet.length} Aktif Araç Hatta`;
+        document.getElementById('fleet-count').innerText = fleet.length + " Aktif Arac Hatta";
 
         // ========================================================
-        // 10. CANLI BVG RÖTAR VE API DİNLEYİCİSİ (MOBİL VE WEB)
+        // 9. CANLI BVG GECIKME (DELAY) SENKRONIZASYONU
         // ========================================================
-        const apiLed = document.getElementById('api-led');
-        const apiStatus = document.getElementById('api-status');
-
         const LIVE_STATION_IDS = [
             "900100003", // Alexanderplatz
             "900023201", // Zoologischer Garten
             "900029101", // Rathaus Spandau
             "900017101"  // Mehringdamm
         ];
+        let stationIdx = 0;
 
         async function syncLiveBVGDelays() {
             try {
-                const targetStation = LIVE_STATION_IDS[Math.floor(Math.random() * LIVE_STATION_IDS.length)];
-                const url = `https://v6.bvg.transport.rest/stops/${targetStation}/departures?duration=20&remarks=false`;
-                const res = await fetch(url);
-                if (!res.ok) throw new Error("API gecikmesi");
-
-                const data = await res.json();
-                const departures = data.departures || [];
-
-                departures.forEach(dep => {
-                    const lName = dep.line ? dep.line.name : "";
-                    const delay = Number(dep.delay) || 0;
-                    if (lName) LIVE_LINE_DELAYS[lName] = delay;
+                const stopId = LIVE_STATION_IDS[stationIdx];
+                stationIdx = (stationIdx + 1) % LIVE_STATION_IDS.length;
+                const data = await fetchBVGJsonWithFallback("/stops/" + stopId + "/departures?duration=20&remarks=false");
+                const deps = Array.isArray(data) ? data : (data.departures || []);
+                deps.forEach(function(d) {
+                    if (d.line && d.line.name) {
+                        LIVE_LINE_DELAYS[d.line.name] = Number(d.delay) || 0;
+                    }
                 });
-
-                apiLed.classList.add('connected');
-                apiStatus.innerText = "BVG Canlı Veri Senkronize (Rötarlar Aktif)";
-            } catch (err) {
-                apiLed.classList.add('connected');
-                apiStatus.innerText = "BVG Canlı Radar (Duvar Saati Senkronize)";
+            } catch (e) {
+                // Inernet veya API gecikmesinde sessizce duvar saatiyle devam et
             }
         }
-
         syncLiveBVGDelays();
         setInterval(syncLiveBVGDelays, 20000);
 
         // ========================================================
-        // 11. ANİMASYON VE RENDER MOTORU (60 FPS)
+        // 10. DUVAR SAATI ILE SENKRON ANIMASYON DONGUSU
         // ========================================================
         const clockEl = document.getElementById('live-clock');
         const dwellEl = document.getElementById('dwell-count');
 
         function renderEngine() {
             const now = new Date();
-            const epochSec = now.getTime() / 1000;
+            const epochSeconds = now.getTime() / 1000;
+
             clockEl.innerText = now.toTimeString().split(' ')[0];
 
             let dwellingCount = 0;
-            fleet.forEach(vehicle => {
-                vehicle.update(epochSec);
+            fleet.forEach(function(vehicle) {
+                vehicle.updateTime(epochSeconds);
                 if (vehicle.isDwelling) dwellingCount++;
             });
 
-            dwellEl.innerText = `${dwellingCount} Durakta`;
+            dwellEl.innerText = dwellingCount + " Durakta";
             requestAnimationFrame(renderEngine);
         }
 
         requestAnimationFrame(renderEngine);
 
-        map.on('zoom', () => {
-            const epochSec = Date.now() / 1000;
-            fleet.forEach(vehicle => vehicle.update(epochSec));
+        map.on('zoom', function() {
+            const z = map.getZoom();
+            document.getElementById('zoom-indicator').innerText = "Zoom: " + z.toFixed(2);
+            const epochSeconds = Date.now() / 1000;
+            fleet.forEach(function(vehicle) {
+                vehicle.updateTime(epochSeconds);
+            });
         });
 
-        map.on('popupclose', () => {
+        map.on('popupclose', function() {
             selectedVehicle = null;
         });
-
-        // ========================================================
-        // 12. PWA SERVİS MOTORU
-        // ========================================================
-        if ('serviceWorker' in navigator) {
-            window.addEventListener('load', () => {
-                navigator.serviceWorker.register('./sw.js')
-                    .then((reg) => console.log("PWA Aktif:", reg.scope))
-                    .catch(err => console.log("PWA Hatası:", err));
-            });
-        }
     });
     </script>
 </body>
