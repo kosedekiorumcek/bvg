@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Berlin U-Bahn & M45 Canlı Radar</title>
+    <title>Berlin U-Bahn, S-Bahn & Otobüs Canlı Radar</title>
 
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#ffffff">
@@ -126,8 +126,14 @@
 
         // Govde boyutlari (ilk surumdeki degerler)
         // vmax: aracin asla gecemeyecegi hiz (m/s). U-Bahn ~75 km/sa, otobus ~54 km/sa
-        const TRAIN = { cars: 6, carLength: 15.0, carWidth: 3.0, spacing: 16.2, detailZoom: 15.25, vmax: 21 };
-        const BUS = { length: 36.0, width: 6.0, detailZoom: 14.5, vmax: 15 };
+        const TRAIN = { cars: 6, carLength: 15.0, carWidth: 3.0, spacing: 16.2, detailZoom: 15.25, vmax: 21, minPx: [5.5, 14], rx: 2, strokeW: 1.4 };
+        // S-Bahn (BR 481/483/484): vagon ~18,4 m. BVG/VBB verisi gercek dizi uzunlugunu (4/6/8 vagon) vermiyor;
+        // bu yuzden tam dizi (Vollzug, 8 vagon) cizilir. Degistirmek icin "cars" degerini ayarla.
+        const SBAHN = { cars: 8, carLength: 17.6, carWidth: 3.1, spacing: 18.4, detailZoom: 15.25, vmax: 28, minPx: [5.5, 14], rx: 2, strokeW: 1.4 };
+        const BUS = { cars: 1, carLength: 36.0, carWidth: 6.0, spacing: 36.0, detailZoom: 14.5, vmax: 15, minPx: [6.5, 16], rx: 3, strokeW: 2 };
+        const SBAHN_COLOR = "#008D4F";    // S-Bahn Berlin yesili
+        const BUS_COLOR = "#9333ea";      // Tum otobus hatlari ayni renk ve bicimde (M45 ornegi)
+        const BUS_LINES = ["M45", "109"];
         const CATCHUP_RATE = 1.5;         // Geride kalan arac en fazla normal hizinin 1.5 katiyla yetisir
         const SLOWDOWN_RATE = 0.35;       // Ileride kalan arac geri gitmez, normal hizinin %35'iyle ilerleyip bekler
 
@@ -558,7 +564,7 @@
             [52.51764, 13.30568], [52.51762, 13.30572], [52.51761, 13.30578], [52.51755, 13.30596],
             [52.51748, 13.30616], [52.51738, 13.30645], [52.51732, 13.30668], [52.51720, 13.30706],
             [52.51691, 13.30795], [52.51673, 13.30854], [52.51671, 13.30858], [52.51666, 13.30876],
-            [52.51648, 13.30932], [52.51644, 13.30945], [52.51625, 13.30945], [52.51615, 13.31036],
+            [52.51648, 13.30932], [52.51644, 13.30945], [52.51615, 13.31036],
             [52.51609, 13.31055], [52.51608, 13.31057], [52.51606, 13.31060], [52.51599, 13.31081],
             [52.51582, 13.31135], [52.51576, 13.31151], [52.51562, 13.31198], [52.51554, 13.31222],
             [52.51516, 13.31343], [52.51490, 13.31425], [52.51488, 13.31432], [52.51487, 13.31437],
@@ -661,9 +667,20 @@
             { name: "Hertzallee", coords: [52.50883, 13.33359] }
         ];
 
-        const LINE_COLORS = { "M45": "#9333ea" };
+        const LINE_COLORS = {};
         Object.keys(U_LINES).forEach(function(k) { LINE_COLORS[k] = U_LINES[k].color; });
-        const TRACKED_LINES = new Set(Object.keys(LINE_COLORS));
+
+        // Hat turu: ubahn / sbahn / bus; takip edilmeyen hatlar icin null
+        function lineKind(line) {
+            if (U_LINES[line]) return "ubahn";
+            if (BUS_LINES.indexOf(line) !== -1) return "bus";
+            if (/^S\d+$/.test(line)) return "sbahn";   // BVG'den gelen tum S-Bahn hatlari (S1, S15, S41 ...)
+            return null;
+        }
+        function lineColor(line) {
+            const k = lineKind(line);
+            return LINE_COLORS[line] || (k === "sbahn" ? SBAHN_COLOR : k === "bus" ? BUS_COLOR : "#475569");
+        }
 
         // ========================================================
         // 4. YARDIMCI FONKSIYONLAR
@@ -796,12 +813,22 @@
             return { s: bestS, d: Math.sqrt(bestD) };
         }
 
-        const BASE = {};          // hat -> ana (puruzsuz) geometri
-        const GEOM = {};          // hat -> ekranda cizilen ve araclarin uzerinde gittigi geometri
-        const lineLayers = {};    // hat -> cizilen renkli cizgi
+        // ---------- Hat modeli ----------
+        // ROUTES[hat] = { kind, variants: [...], layer }
+        // varyant = bir yon / kol: { id, line, pieces, pts, baseG, g, stops, directional, ring, manual, source }
+        //   pieces: kesintisiz parcalar (aralarina cizgi cekilmez)
+        //   g: araclarin uzerinde gittigi geometri (U1'de ofsetli, Ringbahn'da iki tur pes pese)
+        const ROUTES = {};
         const vehicles = new Map();
         let geomVersion = 1;
-        let stationsDirty = true;
+        let stationsDirty = true;          // true: tum duraklar, Set: sadece bu hatlarin duraklari
+
+        function markStationsDirty(line) {
+            if (stationsDirty === true) return;
+            if (!line) { stationsDirty = true; return; }
+            if (!stationsDirty) stationsDirty = new Set();
+            stationsDirty.add(line);
+        }
 
         // U1, U3 ile ayni rayi kullandigi yerlerde bu kadar piksel yana kaydirilir
         const U1_OFFSET_PX = 5;
@@ -810,42 +837,104 @@
             return (40075016.686 * Math.cos(52.52 * Math.PI / 180)) / Math.pow(2, zoom + 8);
         }
 
-        // ref hattina yakin (ortak) kisimlarda cizgiyi yana kaydirir; ayrildigi yerde yumusakca sifirlanir
-        function offsetWhereShared(pts, refG, meters) {
-            const n = pts.length;
-            const w = pts.map(function(p) { const d = snap(refG, p).d; return Math.max(0, Math.min(1, (45 - d) / 25)); });
-            const ws = w.map(function(_, i) {
+        function flatten(pieces) {
+            const out = [];
+            pieces.forEach(function(p) {
+                p.forEach(function(q) {
+                    const l = out[out.length - 1];
+                    if (!l || l[0] !== q[0] || l[1] !== q[1]) out.push(q);
+                });
+            });
+            return out;
+        }
+
+        // U3'e yakin (ortak ray) kisimlarda cizgiyi yana kaydirir; ayrildigi yerde yumusakca sifirlanir.
+        // Kaydirma yonu hep U3'un ilk varyantina gore alinir: U1'in iki yonu de U3'un ayni tarafinda kalir.
+        function offsetWhereShared(pts, refGs, meters) {
+            const n = pts.length, ref0 = refGs[0];
+            const hints = refGs.map(function() { return null; });
+            const info = pts.map(function(p) {
+                let d = Infinity, s0 = 0;
+                refGs.forEach(function(g, k) {
+                    let r = snap(g, p, hints[k], 400);
+                    if (hints[k] == null || r.d > 60) { const r2 = snap(g, p); if (r2.d < r.d) r = r2; }
+                    hints[k] = r.s;
+                    if (r.d < d) d = r.d;
+                    if (k === 0) s0 = r.s;
+                });
+                const a = pointAt(ref0, s0 - 5), b = pointAt(ref0, s0 + 5);
+                const dx = (b[1] - a[1]) * KX, dy = (b[0] - a[0]) * KY, L = Math.hypot(dx, dy) || 1;
+                return { w: Math.max(0, Math.min(1, (45 - d) / 25)), nx: -dy / L, ny: dx / L };
+            });
+            const ws = info.map(function(_, i) {
                 let s = 0, c = 0;
-                for (let k = -6; k <= 6; k++) { const j = i + k; if (j >= 0 && j < n) { s += w[j]; c++; } }
+                for (let k = -6; k <= 6; k++) { const j = i + k; if (j >= 0 && j < n) { s += info[j].w; c++; } }
                 return s / c;
             });
             return pts.map(function(p, i) {
-                const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
-                const dx = (b[1] - a[1]) * KX, dy = (b[0] - a[0]) * KY;
-                const L = Math.hypot(dx, dy) || 1;
                 const m = meters * ws[i];
-                return [p[0] + (dx / L) * m / KY, p[1] + (-dy / L) * m / KX];
+                return [p[0] + info[i].ny * m / KY, p[1] + info[i].nx * m / KX];
             });
         }
 
-        function setBase(line, pts, source) {
-            BASE[line] = { pts: pts, source: source, g: makeGeom(pts) };
-            rebuildDisplay(line);
-            if (line === "U3" && BASE.U1) rebuildDisplay("U1");
+        function lineStyle(line) {
+            const k = lineKind(line);
+            if (k === "sbahn") return { color: SBAHN_COLOR, weight: 4, opacity: 0.8, interactive: false, pane: 'sbahnPane' };
+            if (k === "bus") return { color: BUS_COLOR, weight: 3.5, opacity: 0.9, dashArray: '6, 6', interactive: false };
+            return { color: lineColor(line), weight: 4, opacity: 0.85, interactive: false };
         }
 
-        function rebuildDisplay(line) {
-            const base = BASE[line];
-            if (!base) return;
-            let pts = base.pts;
-            if (line === "U1" && BASE.U3) pts = offsetWhereShared(pts, BASE.U3.g, U1_OFFSET_PX * metersPerPixel(map.getZoom()));
-            const g = makeGeom(pts);
-            g.version = geomVersion++;
-            g.source = base.source;
-            GEOM[line] = g;
-            if (lineLayers[line]) lineLayers[line].setLatLngs(pts);
-            vehicles.forEach(function(v) { if (v.line === line) v.remap(g); });
-            stationsDirty = true;
+        function lineGeoms(line) { const r = ROUTES[line]; return r ? r.variants.map(function(v) { return v.g; }) : []; }
+
+        // Bir hattin tum varyantlarini degistirir; araclar yeni geometriye ziplamadan tasinir
+        function setRouteVariants(line, variants) {
+            const r = ROUTES[line] || (ROUTES[line] = { kind: lineKind(line), variants: [], layer: null });
+            const old = r.variants;
+            variants = variants.filter(function(v) {
+                v.line = line;
+                v.pieces = v.pieces.filter(function(p) { return p.length > 1; });
+                if (v.drawPieces) v.drawPieces = v.drawPieces.filter(function(p) { return p.length > 1; });
+                v.pts = flatten(v.pieces);
+                if (v.pts.length < 2) return false;
+                v.baseG = makeGeom(v.pts);
+                return true;
+            });
+            // Tek varyantli raylı hat: iki yon ayni cizgiyi kullanir
+            if (r.kind !== "bus" && variants.length < 2) variants.forEach(function(v) { v.directional = false; });
+            r.variants = variants;
+            rebuildRoute(line);
+            vehicles.forEach(function(veh) {
+                if (veh.line === line && veh.variant && old.indexOf(veh.variant) !== -1) veh.rehome();
+            });
+            if (line === "U3" && ROUTES.U1) rebuildRoute("U1");
+            if (r.kind === "bus") refreshBusStops(line);
+            if (r.kind === "sbahn") variants.forEach(function(v) { addSStations(line, v.stops); });
+            markStationsDirty();
+        }
+
+        function rebuildRoute(line) {
+            const r = ROUTES[line];
+            if (!r) return;
+            let refs = null, m = 0;
+            if (line === "U1" && ROUTES.U3 && ROUTES.U3.variants.length) {
+                refs = ROUTES.U3.variants.map(function(v) { return v.baseG; });
+                m = U1_OFFSET_PX * metersPerPixel(map.getZoom());
+            }
+            const drawn = [];
+            r.variants.forEach(function(v) {
+                const pieces = refs ? v.pieces.map(function(p) { return offsetWhereShared(p, refs, m); }) : v.pieces;
+                const toDraw = v.drawPieces ? (refs ? v.drawPieces.map(function(p) { return offsetWhereShared(p, refs, m); }) : v.drawPieces) : pieces;
+                const flat = flatten(pieces);
+                const oldG = v.g;
+                v.g = makeGeom(v.ring ? flat.concat(flat.slice(1)) : flat);
+                v.g.version = geomVersion++;
+                v.loopLen = v.ring ? makeGeom(flat).total : 0;
+                toDraw.forEach(function(p) { if (p.length > 1) drawn.push(p); });
+                if (oldG) vehicles.forEach(function(veh) { if (veh.variant === v) veh.remap(v.g); });
+            });
+            if (!r.layer) r.layer = L.polyline([], lineStyle(line)).addTo(map);
+            r.layer.setLatLngs(drawn);
+            markStationsDirty(line);
         }
 
         // ========================================================
@@ -898,47 +987,53 @@
             badgesContainer.insertBefore(b, legendEl);
         }
 
-        // Gercek geometri gelene kadar istasyonlardan gecen gecici egri cizilir
-        ["U3", "U1", "U2", "U4", "U5", "U6", "U7", "U8", "U9"].forEach(function(key) {
-            const line = U_LINES[key];
-            lineLayers[key] = L.polyline([], { color: line.color, weight: 4, opacity: 0.85, interactive: false }).addTo(map);
-            setBase(key, smoothCurve(line.stations.map(function(s) { return s.coords; })), "tahmini");
-        });
+        // S-Bahn cizgileri U-Bahn'in ve araclarin altinda kalsin diye ayri katmanda
+        map.createPane('sbahnPane').style.zIndex = 395;
+
         Object.keys(U_LINES).forEach(function(key) {
             U_LINES[key].stations.forEach(function(s) { addStationLine(s.name, key); });
             addBadge(key, U_LINES[key].color);
         });
+        addBadge("S-Bahn", SBAHN_COLOR);
+        BUS_LINES.forEach(function(l) { addBadge(l, BUS_COLOR); });
 
-        // M45: senin isledigin gercek sokak rotasi aynen kullanilir
-        lineLayers["M45"] = L.polyline(M45_EXACT_PATH, { color: "#9333ea", weight: 3.5, opacity: 0.9, dashArray: '6, 6', interactive: false }).addTo(map);
-        setBase("M45", M45_EXACT_PATH, "manuel");   // senin koordinatlarin: yumusatma yok
-        addBadge("M45", "#9333ea");
-
-        // Sadece "U ..." / "S+U ..." ile baslayan M45 duraklari U-Bahn istasyonuyla eslestirilir
-        M45_OFFICIAL_STOPS.forEach(function(st) {
-            addStationLine(st.name, "M45");
-            const m = st.name.match(/^(?:S\+)?U (.+?)(?: \/|$)/);
-            if (!m) return;
-            const uName = Object.keys(KML_STATIONS).find(function(n) { return m[1].indexOf(n) === 0; });
-            if (uName && STATION_LINES[uName]) {
-                STATION_LINES[uName].forEach(function(l) { addStationLine(st.name, l); });
-                addStationLine(uName, "M45");
-            }
-        });
-
-        // ---------- Duraklar: hattin uzerine, aktarmalarda hatlarin kesistigi noktaya ----------
+        // ---------- Durak isaretleri ----------
         const stationMarkers = [];
+        const STYLE_U = { radius: 4.5, fillColor: "#fff", color: "#1e293b", weight: 2, fillOpacity: 1, className: "station-node" };
+        const STYLE_S = { radius: 4.5, fillColor: "#fff", color: SBAHN_COLOR, weight: 2, fillOpacity: 1, className: "station-node" };
+        const STYLE_BUS = { radius: 3.5, fillColor: "#fff", color: BUS_COLOR, weight: 2, fillOpacity: 1, className: "station-node" };
 
-        function addStationMarker(name, coords, lines, product, style) {
+        // entry.variants varsa (otobus duragi) o yonun guzergahina, yoksa hatlarin raylarina oturtulur
+        function addStationMarker(name, coords, lines, product, style, extra) {
             const marker = L.circleMarker(coords, style).addTo(map);
-            const entry = { name: name, coords: coords, lines: lines, marker: marker, pos: coords };
-            marker.on('click', function() { openStation(name, coords, product, entry.pos); });
+            const entry = Object.assign({ name: name, coords: coords, lines: lines, product: product, marker: marker, pos: coords, stopId: null, variants: null }, extra || {});
+            marker.on('click', function() { openStation(entry); });
             stationMarkers.push(entry);
+            markStationsDirty();
+            return entry;
         }
+        function removeStationMarker(entry) {
+            map.removeLayer(entry.marker);
+            const i = stationMarkers.indexOf(entry);
+            if (i !== -1) stationMarkers.splice(i, 1);
+        }
+
+        function normName(n) {
+            return String(n || "").replace(/^(S\+U|S|U)\s+/, "").replace(/^Berlin[- ](?=\S)/, "").replace(/\s*\([^)]*\)/g, "")
+                .replace(/\s+Bhf\.?$/, "").replace(/\s*\/.*$/, "").trim().toLowerCase();
+        }
+        // "U Ruhleben", "S+U Zoologischer Garten / Jebensstr." gibi duraklarin U-Bahn hatlari
+        function uLinesForStopName(name) {
+            const m = String(name).match(/^(?:S\+)?U (.+?)(?: \/|$)/);
+            if (!m) return [];
+            const uName = Object.keys(KML_STATIONS).find(function(n) { return m[1].indexOf(n) === 0; });
+            return uName && STATION_LINES[uName] ? STATION_LINES[uName].filter(function(l) { return lineKind(l) === "ubahn"; }) : [];
+        }
+        function addLineToEntry(entry, line) { if (entry.lines.indexOf(line) === -1) entry.lines.push(line); }
 
         function snapPoint(g, p, hintS, win) {
             const r = snap(g, p, hintS, win);
-            return { p: pointAt(g, r.s), s: r.s };
+            return { p: pointAt(g, r.s), s: r.s, d: r.d };
         }
 
         // Iki hat arasinda istasyona en yakin bulusma noktasi (kesisiyorsa tam kesisim noktasi)
@@ -950,24 +1045,49 @@
             }
             return [(a.p[0] + b.p[0]) / 2, (a.p[1] + b.p[1]) / 2];
         }
+        function avgPoint(pts) {
+            return [pts.reduce(function(s, p) { return s + p[0]; }, 0) / pts.length, pts.reduce(function(s, p) { return s + p[1]; }, 0) / pts.length];
+        }
 
         function stationDisplayPos(entry) {
-            const gs = entry.lines.map(function(l) { return GEOM[l]; }).filter(Boolean);
-            if (gs.length === 0) return entry.coords;
-            if (gs.length === 1) return snapPoint(gs[0], entry.coords).p;
-            const pts = [];
-            for (let i = 0; i < gs.length; i++) {
-                for (let j = i + 1; j < gs.length; j++) pts.push(meetingPoint(gs[i], gs[j], entry.coords));
+            if (entry.variants) {
+                // Otobus duragi: haritadaki gercek yerinden hatta dik olarak en kisa yoldan kaydirilir.
+                // Ayni direkte birden fazla hat varsa ortalama alinmaz, duraga en yakin hattin ustune konur.
+                let best = null;
+                entry.variants.forEach(function(v) {
+                    if (!v.g) return;
+                    const r = snapPoint(v.g, entry.coords);
+                    if (!best || r.d < best.d) best = r;
+                });
+                return best && best.d < 80 ? best.p : entry.coords;
             }
-            return [
-                pts.reduce(function(s, p) { return s + p[0]; }, 0) / pts.length,
-                pts.reduce(function(s, p) { return s + p[1]; }, 0) / pts.length
-            ];
+            // Her hat icin: istasyondaki raylarinin (iki yon) ortasi
+            const reps = [];
+            entry.lines.forEach(function(l) {
+                const sn = lineGeoms(l).map(function(g) { return { g: g, r: snapPoint(g, entry.coords) }; })
+                    .sort(function(a, b) { return a.r.d - b.r.d; });
+                if (!sn.length || sn[0].r.d > 400) return;
+                const near = sn.filter(function(x) { return x.r.d < sn[0].r.d + 30; });
+                reps.push({ g: sn[0].g, p: avgPoint(near.map(function(x) { return x.r.p; })) });
+            });
+            if (!reps.length) return entry.coords;
+            if (reps.length === 1) return reps[0].p;
+            // Birden fazla hat: hatlarin kesistigi / en yaklastigi noktalarin ortasi
+            const pts = [];
+            for (let i = 0; i < reps.length; i++) {
+                for (let j = i + 1; j < reps.length; j++) pts.push(meetingPoint(reps[i].g, reps[j].g, entry.coords));
+            }
+            return avgPoint(pts);
         }
 
         function repositionStations() {
+            const which = stationsDirty;
             stationsDirty = false;
             stationMarkers.forEach(function(e) {
+                if (which !== true) {
+                    const lines = e.variants ? e.variants.map(function(v) { return v.line; }) : e.lines;
+                    if (!lines.some(function(l) { return which.has(l); })) return;
+                }
                 const p = stationDisplayPos(e);
                 // Guvenlik: hesap istasyondan cok uzaga dusurduyse gercek konumunda birak
                 e.pos = distMeters(p, e.coords) < 400 ? p : e.coords;
@@ -980,135 +1100,543 @@
             U_LINES[key].stations.forEach(function(st) {
                 if (drawnStations[st.name]) return;
                 drawnStations[st.name] = true;
-                const uLines = (STATION_LINES[st.name] || []).filter(function(l) { return l !== "M45"; });
-                addStationMarker(st.name, st.coords, uLines, "subway",
-                    { radius: 4.5, fillColor: "#fff", color: "#1e293b", weight: 2, fillOpacity: 1, className: "station-node" });
+                addStationMarker(st.name, st.coords, (STATION_LINES[st.name] || []).slice(), "subway", STYLE_U);
             });
         });
-        M45_OFFICIAL_STOPS.forEach(function(st) {
-            addStationMarker(st.name, st.coords, ["M45"], "bus",
-                { radius: 3.5, fillColor: "#fff", color: "#9333ea", weight: 2, fillOpacity: 1, className: "station-node" });
-        });
 
-        // ========================================================
-        // 8. GERCEK U-BAHN RAY GEOMETRISI (BVG sefer guzergahlarindan)
-        // ========================================================
-        // Her hat icin bastan sona giden bir seferin guzergahi (/trips/:id?polyline=true) cekilir,
-        // tarayicida saklanir; boylece cizgiler ve araclar ayni gercek ray uzerinde olur.
-        const GEOM_CACHE_KEY = "bvgRadar.lineGeometry.v1";
-        const geomState = {};
-        Object.keys(U_LINES).forEach(function(k) { geomState[k] = { done: false, attempts: 0, tried: new Set(), best: null, bestLen: 0 }; });
-        const geomStatusEl = document.getElementById('geom-status');
-
-        function roundPts(pts) { return pts.map(function(p) { return [+p[0].toFixed(5), +p[1].toFixed(5)]; }); }
-
-        const rawGeometry = {};   // BVG'den gelen ham guzergahlar (kayit/disa aktarma icin)
-
-        function acceptGeometry(line, pts, source) {
-            geomState[line].done = true;
-            rawGeometry[line] = pts;
-            setBase(line, smoothCurve(pts), source);
-            // U1'in gercek guzergahi henuz yoksa: ortak kismi U3'ten, bati ucunu istasyonlardan turet
-            if (line === "U3" && !geomState.U1.done) setBase("U1", deriveU1(), "türetilmiş");
-            updateGeomStatus();
-        }
-
-        function deriveU1() {
-            const g = BASE.U3.g;
-            const sW = snap(g, KML_STATIONS["Wittenbergplatz"]).s;
-            const sE = snap(g, KML_STATIONS["Warschauer Straße"]).s;
-            let seg = segmentBetween(g, sW, sE);
-            if (sW > sE) seg = seg.reverse();   // Wittenbergplatz -> Warschauer Strasse
-            return smoothCurve([KML_STATIONS["Uhlandstraße"], KML_STATIONS["Kurfürstendamm"]].concat(seg));
-        }
-
-        function saveGeomCache() {
-            try { localStorage.setItem(GEOM_CACHE_KEY, JSON.stringify(window.bvgExportGeometry(true))); }
-            catch (e) { /* depolama kapaliysa onemli degil */ }
-        }
-
-        function loadStoredGeometry() {
-            let stored = PRESET_LINE_GEOMETRY;
-            let source = "hazır";
-            if (!stored) {
-                try { stored = JSON.parse(localStorage.getItem(GEOM_CACHE_KEY) || "null"); source = "BVG (kayıtlı)"; } catch (e) { stored = null; }
-            }
-            if (!stored) return;
-            Object.keys(stored).forEach(function(k) {
-                if (geomState[k] && Array.isArray(stored[k]) && stored[k].length > 10) acceptGeometry(k, stored[k], source);
+        // ---------- S-Bahn istasyonlari ----------
+        // Ayni isimli istasyon yakinsa (orn. S+U Alexanderplatz) tek isarette birlestirilir;
+        // ayni istasyonun farkli peron/yon noktalari da tek isaret olur
+        function addSStations(line, stops) {
+            (stops || []).forEach(function(st) {
+                if (!st.name) return;
+                const nn = normName(st.name);
+                let entry = stationMarkers.find(function(e) {
+                    if (e.variants) return false;
+                    if (st.id && e.stopId === st.id) return true;
+                    const en = normName(e.name);
+                    const same = en === nn || (en.length >= 5 && nn.length >= 5 && (en.indexOf(nn) === 0 || nn.indexOf(en) === 0));
+                    return same && distMeters(e.coords, st.coords) < 500;
+                });
+                if (!entry) entry = addStationMarker(st.name, st.coords, [], "suburban", STYLE_S);
+                addLineToEntry(entry, line);
+                if (!entry.stopId && st.id) entry.stopId = st.id;
             });
+            markStationsDirty();
         }
 
-        function updateGeomStatus() {
-            const total = Object.keys(geomState).length;
-            const done = Object.keys(geomState).filter(function(k) { return geomState[k].done; }).length;
-            geomStatusEl.innerText = done < total ? "Gerçek ray çizgileri: " + done + "/" + total : "";
-        }
-
-        function extractPolyline(poly) {
-            const out = [];
-            const feats = poly && poly.features ? poly.features : [];
-            feats.forEach(function(f) {
-                const geo = f.geometry || {};
-                const list = geo.type === "LineString" ? geo.coordinates : (geo.type === "Point" ? [geo.coordinates] : []);
-                list.forEach(function(c) {
-                    const p = [c[1], c[0]];
-                    const last = out[out.length - 1];
-                    if (!last || last[0] !== p[0] || last[1] !== p[1]) out.push(p);
+        // ---------- Otobus duraklari: her yonun kendi duraklari, gercek durma noktasinda ----------
+        function refreshBusStops(line) {
+            stationMarkers.slice().forEach(function(e) {
+                if (!e.variants || e.lines.indexOf(line) === -1) return;
+                e.variants = e.variants.filter(function(v) { return v.line !== line; });
+                e.lines = e.lines.filter(function(l) { return l !== line; });
+                if (!e.variants.length) removeStationMarker(e);
+            });
+            (ROUTES[line] ? ROUTES[line].variants : []).forEach(function(variant) {
+                variant.stops.forEach(function(st) {
+                    // Ayni hattin karsi yon duragi (caddenin obur yakasi) ayri isaret olarak kalir;
+                    // farkli hatlarin ayni direkteki duragi tek isarette birlesir
+                    let entry = stationMarkers.find(function(e) {
+                        if (!e.variants) return false;
+                        if (e.variants.some(function(v) { return v.line === line && v !== variant; })) return false;
+                        if (st.id && e.stopId === st.id) return true;
+                        return normName(e.name) === normName(st.name) && distMeters(e.coords, st.coords) < 30;
+                    });
+                    if (!entry) entry = addStationMarker(st.name, st.coords, uLinesForStopName(st.name), "bus", STYLE_BUS, { variants: [] });
+                    addLineToEntry(entry, line);
+                    if (entry.variants.indexOf(variant) === -1) entry.variants.push(variant);
+                    if (!entry.stopId && st.id) entry.stopId = st.id;
                 });
             });
+            markStationsDirty();
+        }
+
+        // ---------- Baslangic geometrileri ----------
+        // U-Bahn: gercek guzergah gelene kadar istasyonlardan gecen gecici egri
+        ["U3", "U1", "U2", "U4", "U5", "U6", "U7", "U8", "U9"].forEach(function(key) {
+            setRouteVariants(key, [{ id: "tahmini-" + key, pieces: [smoothCurve(U_LINES[key].stations.map(function(s) { return s.coords; }))],
+                                     stops: [], directional: false, source: "tahmini" }]);
+        });
+
+        // M45 Spandau -> Zoo: senin isledigin rota (yumusatma yok, her zaman kullanilir)
+        const M45_DEFAULT_STOPS = M45_OFFICIAL_STOPS.map(function(s) { return { id: null, name: s.name, coords: s.coords }; });
+        function makeManualM45(stops) {
+            return { id: "manuel-M45", pieces: [M45_EXACT_PATH], stops: stops || M45_DEFAULT_STOPS, directional: true, manual: true, source: "manuel" };
+        }
+        setRouteVariants("M45", [makeManualM45()]);
+        M45_OFFICIAL_STOPS.forEach(function(st) { uLinesForStopName(st.name).forEach(function(l) { addStationLine(st.name, l); }); });
+
+        // ========================================================
+        // 8. GERCEK GUZERGAHLAR: OpenStreetMap (ana kaynak) + BVG (yedek)
+        // ========================================================
+        // OSM'de her hattin her yonu ray/yol parcalariyla ve duraklariyla kayitli (PTv2 route iliskileri).
+        // Ayni rayi kullanan hatlar ayni parcalari paylasir: cizgiler birebir ust uste oturur.
+        // Overpass'a ulasilamazsa eski yontem (BVG sefer guzergahlari) devreye girer.
+        const OVERPASS_URLS = ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"];
+        const OSM_GROUPS = {
+            rail: { bbox: "52.28,12.90,52.80,13.95", filter: 'rel["type"="route"]["route"~"^(subway|light_rail|train)$"]["ref"~"^[US][0-9]+$"]' },
+            bus: { bbox: "52.45,13.10,52.62,13.42", filter: 'rel["type"="route"]["route"="bus"]["ref"~"^(' + BUS_LINES.join("|") + ')$"]' }
+        };
+        const GEOM_CACHE_KEY = "bvgRadar.geometry.v3";
+        const CACHE_TTL = { OSM: 30 * 24 * 3600 * 1000, BVG: 7 * 24 * 3600 * 1000 };
+        const geomStatusEl = document.getElementById('geom-status');
+        const groupState = { rail: "bekliyor", bus: "bekliyor" };   // bekliyor / yukleniyor / OSM / kayitli / BVG
+        const osmLines = new Set();   // OSM'den gelen hatlar (BVG yedegi bunlara dokunmaz)
+
+        function groupOf(line) { return lineKind(line) === "bus" ? "bus" : "rail"; }
+
+        async function overpass(query) {
+            const errors = [];
+            for (const url of OVERPASS_URLS) {
+                const ctrl = new AbortController();
+                const timer = setTimeout(function() { ctrl.abort(); }, 150000);
+                try {
+                    const res = await fetch(url, {
+                        method: "POST", signal: ctrl.signal,
+                        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                        body: "data=" + encodeURIComponent(query)
+                    });
+                    if (res.ok) return await res.json();
+                    errors.push(url.split("/")[2] + ": HTTP " + res.status);
+                } catch (e) {
+                    errors.push(url.split("/")[2] + ": " + (e.name === "AbortError" ? "zaman aşımı" : "ağ hatası"));
+                } finally {
+                    clearTimeout(timer);
+                }
+            }
+            throw new Error(errors.join(", "));
+        }
+
+        // Douglas-Peucker sadelestirme (metre toleransla): sekli bozmadan nokta sayisini azaltir
+        function simplify(pts, tol) {
+            if (pts.length < 3) return pts;
+            const xy = pts.map(function(p) { return [p[1] * KX, p[0] * KY]; });
+            const keep = new Uint8Array(pts.length);
+            keep[0] = keep[pts.length - 1] = 1;
+            const stack = [[0, pts.length - 1]];
+            while (stack.length) {
+                const [a, b] = stack.pop();
+                const ax = xy[a][0], ay = xy[a][1], dx = xy[b][0] - ax, dy = xy[b][1] - ay, L2 = dx * dx + dy * dy;
+                let maxD = -1, idx = -1;
+                for (let i = a + 1; i < b; i++) {
+                    let t = L2 > 0 ? ((xy[i][0] - ax) * dx + (xy[i][1] - ay) * dy) / L2 : 0;
+                    t = Math.max(0, Math.min(1, t));
+                    const ex = ax + t * dx - xy[i][0], ey = ay + t * dy - xy[i][1], d = ex * ex + ey * ey;
+                    if (d > maxD) { maxD = d; idx = i; }
+                }
+                if (idx !== -1 && maxD > tol * tol) { keep[idx] = 1; stack.push([a, idx], [idx, b]); }
+            }
+            return pts.filter(function(_, i) { return keep[i]; });
+        }
+
+        // Ileri-geri sivri cikintilari (zikzak) temizler: yon 150 dereceden fazla donup kisa mesafede geri geliyorsa
+        function despike(pts) {
+            let out = pts.slice(), changed = true;
+            while (changed && out.length > 3) {
+                changed = false;
+                for (let i = 1; i < out.length - 1; i++) {
+                    const a = out[i - 1], b = out[i], c = out[i + 1];
+                    const b1 = bearing(a, b), b2 = bearing(b, c);
+                    const turn = Math.abs(((b2 - b1 + 540) % 360) - 180);
+                    if (turn > 150 && Math.min(distMeters(a, b), distMeters(b, c)) < 400) { out.splice(i, 1); changed = true; break; }
+                }
+            }
             return out;
         }
 
-        function coversWholeLine(line, pts) {
-            const st = U_LINES[line].stations;
-            const a = st[0].coords, b = st[st.length - 1].coords;
-            const p0 = pts[0], p1 = pts[pts.length - 1];
-            const fwd = distMeters(a, p0) < 800 && distMeters(b, p1) < 800;
-            const bwd = distMeters(a, p1) < 800 && distMeters(b, p0) < 800;
-            return fwd || bwd;
+        // OSM iliskisinin yol/ray parcalarini sirali ve dogru yonde birlestirir.
+        // Gobekler (kapali yollar) icin sadece giris ile cikis arasindaki yay alinir.
+        function chainSegments(segs) {
+            const d = distMeters;
+            const end = function(a) { return a[a.length - 1]; };
+            const closed = function(s) { return s.length > 3 && d(s[0], end(s)) < 1; };
+            const nearestIdx = function(s, p) {
+                let bi = 0, bd = Infinity;
+                for (let i = 0; i < s.length - 1; i++) { const x = d(s[i], p); if (x < bd) { bd = x; bi = i; } }
+                return { i: bi, d: bd };
+            };
+            const orientFirst = function(s, nx) {
+                if (!nx || closed(s)) return s;
+                const dS = Math.min(d(s[0], nx[0]), d(s[0], end(nx))), dE = Math.min(d(end(s), nx[0]), d(end(s), end(nx)));
+                return dS < dE ? s.slice().reverse() : s;
+            };
+            const pieces = [];
+            let cur = null;
+            for (let i = 0; i < segs.length; i++) {
+                let s = segs[i];
+                const nx = segs[i + 1];
+                if (!cur) { cur = orientFirst(s, nx).slice(); continue; }
+                const last = end(cur);
+                if (closed(s)) {
+                    const a = nearestIdx(s, last);
+                    let b = a.i;
+                    if (nx) {
+                        const e0 = nearestIdx(s, nx[0]), e1 = nearestIdx(s, end(nx));
+                        b = (e0.d <= e1.d ? e0 : e1).i;
+                    }
+                    const n = s.length - 1, part = [];
+                    for (let k = a.i, guard = 0; guard <= n; k = (k + 1) % n, guard++) { part.push(s[k]); if (k === b && guard > 0) break; }
+                    if (a.d > 30) { pieces.push(cur); cur = part.slice(); } else cur = cur.concat(part);
+                    continue;
+                }
+                const d0 = d(last, s[0]), d1 = d(last, end(s));
+                if (d1 < d0) s = s.slice().reverse();
+                const gap = Math.min(d0, d1);
+                if (gap > 30) { pieces.push(cur); cur = orientFirst(s, nx).slice(); }   // bosluk: yeni parca
+                else cur = cur.concat(gap < 0.5 ? s.slice(1) : s);
+            }
+            if (cur) pieces.push(cur);
+            return pieces;
+        }
+
+        function relationToVariant(rel, info, kind) {
+            const t = rel.tags || {};
+            const members = rel.members || [];
+            const segs = members.filter(function(m) {
+                return m.type === "way" && m.geometry && m.geometry.length > 1 && !/platform|stop/.test(m.role || "");
+            }).map(function(m) { return m.geometry.map(function(p) { return [p.lat, p.lon]; }); });
+            if (!segs.length) return null;
+            const pieces = chainSegments(segs).map(function(p) { return simplify(p, 1.0); }).filter(function(p) { return p.length > 1; });
+            const pts = flatten(pieces);
+            if (pts.length < 2 || makeGeom(pts).total < 800) return null;
+
+            // Duraklar: once yoldaki durma noktasi (stop_position), yoksa bekleme yeri (platform)
+            const stops = [], platforms = [];
+            members.forEach(function(m) {
+                const role = m.role || "";
+                const tags = (info[m.type + m.ref] || {}).tags || {};
+                let coords = null;
+                if (m.type === "node" && m.lat != null) coords = [m.lat, m.lon];
+                else if (m.type === "way" && info["way" + m.ref] && info["way" + m.ref].center) coords = [info["way" + m.ref].center.lat, info["way" + m.ref].center.lon];
+                if (!coords) return;
+                const item = { id: null, name: tags.name || tags["name:de"] || "", coords: coords };
+                if (/^stop/.test(role)) stops.push(item);
+                else if (/^platform/.test(role)) platforms.push(item);
+            });
+            // Otobus: haritadaki durak simgesi bekleme yerinde (platform) durur, o tercih edilir.
+            // Ray: yoldaki durma noktasi (stop_position) tercih edilir.
+            const primary = kind === "bus" && platforms.length ? platforms : stops;
+            const secondary = primary === platforms ? stops : platforms;
+            secondary.forEach(function(p) {
+                const dup = primary.some(function(s) { return (p.name && s.name === p.name) || distMeters(s.coords, p.coords) < 60; });
+                if (!dup) primary.push(p);
+            });
+            if (primary !== stops) { stops.length = 0; primary.forEach(function(p) { stops.push(p); }); }
+            stops.forEach(function(s) { if (!s.name) s.name = t.name || t.ref; });
+
+            const ring = distMeters(pts[0], pts[pts.length - 1]) < 300 && makeGeom(pts).total > 20000;
+            return { id: "osm" + rel.id, pieces: pieces, pts: pts, stops: stops, directional: true, ring: ring, source: "OSM" };
+        }
+
+        function parseOSM(json) {
+            const info = {};
+            const rels = [];
+            (json.elements || []).forEach(function(e) {
+                if (e.type === "relation") rels.push(e);
+                else info[e.type + e.id] = e;
+            });
+            const byLine = {};
+            rels.forEach(function(rel) {
+                const t = rel.tags || {};
+                const line = String(t.ref || "").toUpperCase().replace(/\s+/g, "");
+                if (!lineKind(line)) return;
+                if (t.disused || t["disused:route"] || t.state === "proposed" || /ersatz|\bSEV\b|replacement/i.test(t.name || "")) return;
+                const v = relationToVariant(rel, info, lineKind(line));
+                if (v) (byLine[line] = byLine[line] || []).push(v);
+            });
+            return byLine;
+        }
+
+        // M45: Spandau -> Zoo yonu her zaman senin rotan; OSM'den sadece o yonun gercek duraklari alinir
+        function mergeManualM45(vs) {
+            const mg = makeGeom(M45_EXACT_PATH);
+            let aStops = null;
+            const rest = [];
+            vs.forEach(function(v) {
+                if (v.manual) { if (v.stops && v.stops !== M45_DEFAULT_STOPS && v.stops.length > 5) aStops = v.stops; return; }
+                const pts = v.pts || flatten(v.pieces);
+                const a = snap(mg, pts[0]), b = snap(mg, pts[pts.length - 1]);
+                const sameDir = a.d < 400 && b.d < 400 && b.s > a.s;
+                if (sameDir) { if (!aStops || v.stops.length > aStops.length) aStops = v.stops; }
+                else rest.push(v);
+            });
+            return [makeManualM45(aStops && aStops.length > 5 ? aStops : null)].concat(rest);
+        }
+
+        // ---------- Tek cizgi: paralel giden raylari birlestirme ----------
+        // Gidis-donus raylari 20 m'den yakinsa ikinci ray birinciye "yapistirilir"; sadece gercekten
+        // ayrilan kisimlar ayri cizilir. S-Bahn hatlari ayni renkte oldugu icin tum S-Bahn agi tek
+        // cizgi olarak ele alinir (ayni koridordaki farkli S hatlari da ust uste oturur).
+        // U-Bahn'da her hat kendi icinde birlestirilir (farkli renkli hatlar birbirine yapismaz).
+        const MERGE_FULL = 20, MERGE_NONE = 40;   // metre: bu mesafenin altinda tam, ustunde hic yapistirma
+
+        function SegIndex() { this.cell = 100; this.cells = new Map(); this.segs = []; }
+        SegIndex.prototype.add = function(pts) {
+            for (let i = 0; i < pts.length - 1; i++) {
+                const a = [pts[i][1] * KX, pts[i][0] * KY], b = [pts[i + 1][1] * KX, pts[i + 1][0] * KY];
+                const id = this.segs.length;
+                this.segs.push([a, b]);
+                const x0 = Math.floor(Math.min(a[0], b[0]) / this.cell), x1 = Math.floor(Math.max(a[0], b[0]) / this.cell);
+                const y0 = Math.floor(Math.min(a[1], b[1]) / this.cell), y1 = Math.floor(Math.max(a[1], b[1]) / this.cell);
+                for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+                    const k = x + "," + y;
+                    if (!this.cells.has(k)) this.cells.set(k, []);
+                    this.cells.get(k).push(id);
+                }
+            }
+        };
+        SegIndex.prototype.nearest = function(p) {
+            const px = p[1] * KX, py = p[0] * KY;
+            const cx = Math.floor(px / this.cell), cy = Math.floor(py / this.cell);
+            let bd = Infinity, bx = 0, by = 0;
+            for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+                const list = this.cells.get((cx + dx) + "," + (cy + dy));
+                if (!list) continue;
+                for (const id of list) {
+                    const s = this.segs[id], ax = s[0][0], ay = s[0][1], ux = s[1][0] - ax, uy = s[1][1] - ay;
+                    const L2 = ux * ux + uy * uy;
+                    let t = L2 > 0 ? ((px - ax) * ux + (py - ay) * uy) / L2 : 0;
+                    t = Math.max(0, Math.min(1, t));
+                    const qx = ax + t * ux, qy = ay + t * uy, d = Math.hypot(qx - px, qy - py);
+                    if (d < bd) { bd = d; bx = qx; by = qy; }
+                }
+            }
+            return { d: bd, pt: [by / KY, bx / KX] };
+        };
+
+        function densify(pts, step) {
+            const out = [pts[0]];
+            for (let i = 1; i < pts.length; i++) {
+                const a = pts[i - 1], b = pts[i], n = Math.ceil(distMeters(a, b) / step);
+                for (let k = 1; k <= n; k++) out.push([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]);
+            }
+            return out;
+        }
+        function polyLen(pts) { let s = 0; for (let i = 1; i < pts.length; i++) s += distMeters(pts[i - 1], pts[i]); return s; }
+
+        // Bir varyanti mevcut aga yapistirir. pieces: araclarin gidecegi (yapistirilmis) cizgi,
+        // drawPieces: sadece agdan ayrilan, ayrica cizilmesi gereken kisimlar
+        function canonicalize(pieces, index) {
+            const outPieces = [], drawPieces = [];
+            pieces.forEach(function(piece) {
+                const res = densify(piece, 25).map(function(p) {
+                    const n = index.nearest(p);
+                    const w = n.d <= MERGE_FULL ? 1 : n.d >= MERGE_NONE ? 0 : (MERGE_NONE - n.d) / (MERGE_NONE - MERGE_FULL);
+                    return { p: w > 0 ? [p[0] + (n.pt[0] - p[0]) * w, p[1] + (n.pt[1] - p[1]) * w] : p, w: w };
+                });
+                outPieces.push(simplify(res.map(function(r) { return r.p; }), 1.0));
+                let run = [];
+                const flush = function() { if (run.length > 1 && polyLen(run) > 30) drawPieces.push(simplify(run, 1.0)); run = []; };
+                res.forEach(function(r, i) {
+                    if (r.w < 0.99) { if (!run.length && i > 0) run.push(res[i - 1].p); run.push(r.p); }
+                    else if (run.length) { run.push(r.p); flush(); }
+                });
+                flush();
+            });
+            return { pieces: outPieces, drawPieces: drawPieces };
+        }
+
+        function variantLen(v) { return polyLen(flatten(v.pieces)); }
+
+        function mergeParallel(byLine) {
+            const sIndex = new SegIndex();
+            // Bu partide gelmeyen, zaten yuklu S hatlari da S agina dahil
+            Object.keys(ROUTES).forEach(function(l) {
+                if (lineKind(l) !== "sbahn" || byLine[l]) return;
+                ROUTES[l].variants.forEach(function(v) { (v.drawPieces || v.pieces).forEach(function(p) { sIndex.add(p); }); });
+            });
+            Object.keys(byLine)
+                .filter(function(l) { return lineKind(l) !== "bus"; })
+                .sort(function(a, b) {   // en uzun (govde) hatlar once
+                    return Math.max.apply(null, byLine[b].map(variantLen)) - Math.max.apply(null, byLine[a].map(variantLen));
+                })
+                .forEach(function(line) {
+                    const idx = lineKind(line) === "sbahn" ? sIndex : new SegIndex();
+                    const vs = byLine[line].slice().sort(function(a, b) { return variantLen(b) - variantLen(a); });
+                    vs.forEach(function(v) {
+                        const r = canonicalize(v.pieces, idx);
+                        v.pieces = r.pieces;
+                        v.drawPieces = r.drawPieces;
+                        r.drawPieces.forEach(function(p) { idx.add(p); });
+                    });
+                    byLine[line] = vs;
+                });
+        }
+
+        function applyLines(byLine, source) {
+            mergeParallel(byLine);
+            Object.keys(byLine).forEach(function(line) {
+                let vs = byLine[line];
+                vs.forEach(function(v) { v.source = v.source || source; });
+                if (line === "M45") vs = mergeManualM45(vs);
+                setRouteVariants(line, vs);
+                if (source === "OSM") osmLines.add(line);
+            });
+            updateGeomStatus();
+        }
+
+        // ---------- Kayit (tarayicida) ----------
+        function roundPts(pts) { return pts.map(function(p) { return [+p[0].toFixed(5), +p[1].toFixed(5)]; }); }
+        function roundStops(stops) {
+            return (stops || []).map(function(s) { return { id: s.id || null, name: s.name, coords: [+s.coords[0].toFixed(5), +s.coords[1].toFixed(5)] }; });
+        }
+        function serializeGroup(group, source) {
+            const lines = {};
+            Object.keys(ROUTES).forEach(function(line) {
+                if (groupOf(line) !== group) return;
+                const r = ROUTES[line];
+                if (!r.variants.some(function(v) { return v.source === source || (v.manual && source === "OSM"); })) return;
+                lines[line] = r.variants.filter(function(v) { return v.source !== "tahmini"; }).map(function(v) {
+                    return v.manual ? { manual: true, s: roundStops(v.stops) }
+                                    : { p: v.pieces.map(roundPts), s: roundStops(v.stops), d: !!v.directional, r: !!v.ring };
+                });
+            });
+            return { savedAt: Date.now(), source: source, lines: lines };
+        }
+        function readCache() {
+            try { return JSON.parse(localStorage.getItem(GEOM_CACHE_KEY) || "null") || {}; } catch (e) { return {}; }
+        }
+        function saveGroup(group, source) {
+            try {
+                const c = readCache();
+                c[group] = serializeGroup(group, source);
+                localStorage.setItem(GEOM_CACHE_KEY, JSON.stringify(c));
+                localStorage.removeItem("bvgRadar.geometry.v2");
+                localStorage.removeItem("bvgRadar.lineGeometry.v1");
+            } catch (e) { /* depolama kapali/dolu: sadece bir sonraki acilista tekrar indirilir */ }
+        }
+        function deserializeLines(lines) {
+            const byLine = {};
+            Object.keys(lines || {}).forEach(function(line) {
+                if (!lineKind(line)) return;
+                byLine[line] = lines[line].map(function(v) {
+                    return v.manual ? makeManualM45(v.s && v.s.length ? v.s : null)
+                                    : { id: "kayit-" + line, pieces: v.p, stops: v.s || [], directional: v.d, ring: v.r };
+                });
+            });
+            return byLine;
+        }
+        // true: o grup kayittan yuklendi (tekrar indirmeye gerek yok)
+        function loadStoredGroup(group) {
+            const c = PRESET_LINE_GEOMETRY || readCache();
+            const g = c[group];
+            if (!g || !g.lines) return false;
+            const fresh = PRESET_LINE_GEOMETRY || Date.now() - (g.savedAt || 0) < (CACHE_TTL[g.source] || CACHE_TTL.BVG);
+            if (!fresh) return false;
+            applyLines(deserializeLines(g.lines), g.source);
+            groupState[group] = g.source === "OSM" ? "kayıtlı" : "BVG";
+            if (g.source !== "OSM") return false;   // BVG yedegiyle yuklendiyse OSM'i yine de dene
+            Object.keys(g.lines).forEach(function(l) { osmLines.add(l); });
+            return true;
+        }
+
+        async function loadOSMGroup(group) {
+            groupState[group] = "yükleniyor";
+            updateGeomStatus();
+            const q = OSM_GROUPS[group];
+            const query = '[out:json][timeout:120];' + q.filter + '(' + q.bbox + ')->.r;.r out geom;node(r.r);out tags;' +
+                          'way(r.r)["public_transport"="platform"];out tags center;';
+            try {
+                const byLine = parseOSM(await overpass(query));
+                if (!Object.keys(byLine).length) throw new Error("OSM'de hat bulunamadı");
+                applyLines(byLine, "OSM");
+                saveGroup(group, "OSM");
+                groupState[group] = "OSM";
+            } catch (e) {
+                console.warn("[BVG Radar] OSM guzergahlari alinamadi (" + group + "):", e.message);
+                if (groupState[group] === "yükleniyor") groupState[group] = "BVG";
+                setTimeout(function() { loadOSMGroup(group); }, 10 * 60 * 1000);   // 10 dk sonra tekrar dene
+            }
+            updateGeomStatus();
+        }
+
+        function updateGeomStatus() {
+            const parts = [];
+            ["rail", "bus"].forEach(function(gr) {
+                const s = groupState[gr], label = gr === "rail" ? "Raylı hatlar" : "Otobüs";
+                if (s === "yükleniyor") parts.push(label + ": OpenStreetMap'ten yükleniyor…");
+                else if (s === "BVG") parts.push(label + ": OSM'e ulaşılamadı, BVG güzergâhı kullanılıyor");
+            });
+            geomStatusEl.innerText = parts.join(" · ");
+        }
+
+        // ---------- BVG yedegi (sadece OSM'e ulasilamazsa) ----------
+        const fbState = {};
+        function fb(line) { return fbState[line] || (fbState[line] = { attempts: 0, tried: new Set(), bestLen: 0, settled: false, A: null, B: null }); }
+        function canUseFallback(line) { return groupState[groupOf(line)] === "BVG" && !osmLines.has(line); }
+
+        async function fetchTrip(tripId) {
+            const data = await apiGet("/trips/" + encodeURIComponent(tripId) + "?polyline=true&stopovers=true&remarks=false&pretty=false");
+            const trip = data.trip || data;
+            const stops = (trip.stopovers || []).filter(function(s) { return s.stop && s.stop.location && s.stop.location.latitude != null; })
+                .map(function(s) { return { id: s.stop.id, name: s.stop.name, coords: [s.stop.location.latitude, s.stop.location.longitude] }; });
+            const pts = [];
+            const feats = trip.polyline && trip.polyline.features ? trip.polyline.features : [];
+            feats.forEach(function(f) {
+                const geo = f.geometry || {};
+                const list = geo.type === "LineString" ? geo.coordinates : (geo.type === "Point" ? [geo.coordinates] : []);
+                list.forEach(function(c) { const p = [c[1], c[0]], l = pts[pts.length - 1]; if (!l || l[0] !== p[0] || l[1] !== p[1]) pts.push(p); });
+            });
+            return { pts: despike(pts), stops: stops };
+        }
+
+        function handleFallbackTrip(line, trip) {
+            const st = fb(line);
+            const kind = lineKind(line);
+            const len = makeGeom(trip.pts).total;
+            if (kind !== "bus") {
+                if (len > st.bestLen * 1.05) {
+                    st.bestLen = len;
+                    const ring = distMeters(trip.pts[0], trip.pts[trip.pts.length - 1]) < 800 && len > 20000;
+                    applyLines({ [line]: [{ id: "bvg-" + line, pieces: [smoothCurve(trip.pts)], stops: trip.stops, directional: false, ring: ring, source: "BVG" }] }, "BVG");
+                }
+                if (st.attempts >= 6) st.settled = true;
+                return;
+            }
+            // Otobus: yonu, mevcut A yonune (M45'te senin rotana) gore bul
+            const ref = line === "M45" ? makeGeom(M45_EXACT_PATH) : (st.A ? makeGeom(flatten(st.A.pieces)) : null);
+            let key = "A";
+            if (ref) { const a = snap(ref, trip.pts[0]).s, b = snap(ref, trip.pts[trip.pts.length - 1]).s; key = b > a ? "A" : "B"; }
+            if (line === "M45" && key === "A") return;
+            const cur = st[key];
+            if (!cur || len > cur.len * 1.05) {
+                st[key] = { id: "bvg-" + line + key, pieces: [smoothCurve(trip.pts)], stops: trip.stops, directional: true, source: "BVG", len: len };
+                applyLines({ [line]: [st.A, st.B].filter(Boolean) }, "BVG");
+            }
+            if (st.attempts >= 10 && (st.A || line === "M45") && st.B) st.settled = true;
         }
 
         let geomBusy = false;
         async function fetchMissingGeometry(tripsByLine) {
             if (geomBusy) return;
             geomBusy = true;
+            let budget = 4;   // her turda en fazla 4 guzergah istegi (istek sinirini korumak icin)
             try {
-                const lines = Object.keys(geomState).filter(function(k) { return !geomState[k].done; });
-                for (const line of lines) {
-                    const st = geomState[line];
-                    const tripId = (tripsByLine[line] || []).find(function(id) { return !st.tried.has(id); });
+                for (const line of Object.keys(tripsByLine)) {
+                    if (budget <= 0) break;
+                    if (!canUseFallback(line)) continue;
+                    const st = fb(line);
+                    if (st.settled) continue;
+                    const tripId = tripsByLine[line].find(function(id) { return !st.tried.has(id); });
                     if (!tripId) continue;
                     st.tried.add(tripId);
                     st.attempts++;
+                    budget--;
                     try {
-                        const data = await apiGet("/trips/" + encodeURIComponent(tripId) + "?polyline=true&stopovers=false&remarks=false&pretty=false");
-                        const trip = data.trip || data;
-                        const pts = extractPolyline(trip.polyline);
-                        if (pts.length < 10) continue;
-                        if (coversWholeLine(line, pts)) {
-                            acceptGeometry(line, pts, "BVG");
-                            saveGeomCache();
-                            continue;
-                        }
-                        const len = makeGeom(pts).total;
-                        if (len > st.bestLen) { st.best = pts; st.bestLen = len; }
+                        const trip = await fetchTrip(tripId);
+                        if (trip.pts.length >= 10) handleFallbackTrip(line, trip);
                     } catch (e) { /* sonraki turda baska seferle denenir */ }
-                    // Kisa donen seferler yuzunden tam guzergah bulunamazsa, yeterince uzunsa en uzununu kabul et
-                    const enough = st.best && st.bestLen > 0.75 * BASE[line].g.total && !(line === "U1" && BASE.U1.source === "türetilmiş");
-                    if (!st.done && st.attempts >= 8 && enough) { acceptGeometry(line, st.best, "BVG"); saveGeomCache(); }
                 }
+                ["rail", "bus"].forEach(function(gr) { if (groupState[gr] === "BVG") saveGroup(gr, "BVG"); });
             } finally {
                 geomBusy = false;
             }
         }
 
-        // Konsoldan: bvgExportGeometry()  -> ciktiyi PRESET_LINE_GEOMETRY'ye yapistir
-        window.bvgExportGeometry = function(asObject) {
-            const out = {};
-            Object.keys(rawGeometry).forEach(function(k) { out[k] = roundPts(rawGeometry[k]); });
-            if (asObject) return out;
-            const json = JSON.stringify(out);
+        // Konsoldan: bvgExportGeometry() -> ciktiyi PRESET_LINE_GEOMETRY'ye yapistirirsan hic indirme yapilmaz
+        window.bvgExportGeometry = function() {
+            const json = JSON.stringify(readCache());
             console.log(json);
             return json;
         };
@@ -1127,8 +1655,11 @@
             constructor(p) {
                 this.id = p.id;
                 this.line = p.line;
-                this.isBus = p.line === "M45";
-                this.color = LINE_COLORS[p.line] || "#475569";
+                this.kind = lineKind(p.line);
+                this.isBus = this.kind === "bus";
+                this.spec = this.isBus ? BUS : this.kind === "sbahn" ? SBAHN : TRAIN;
+                this.color = lineColor(p.line);
+                this.variant = null;   // otobuslerde: aracin gercekten gittigi yonun guzergahi
                 this.knots = null;
                 this.warp = null;     // yeni veriye yumusak uyum (bkz. effTime)
                 this.T = 0;
@@ -1150,9 +1681,50 @@
                 this.core.on('click', click);
             }
 
+            // Aracin hangi varyantta (yon / kol) gittigini bulur: konuma yakin VE siradaki duraklari ileride olan
+            pickGeom(p) {
+                const r = ROUTES[this.line];
+                if (!r || !r.variants.length) return null;
+                const self = this;
+                let best = null, bestScore = Infinity;
+                r.variants.forEach(function(v) {
+                    const sn = snap(v.g, p.pos);
+                    if (sn.d > 250) return;
+                    let score = sn.d, prog = null;
+                    p.stops.slice(0, 3).forEach(function(st) {
+                        const loc = st.stop && st.stop.location;
+                        if (!loc || loc.latitude == null) return;
+                        const rr = snap(v.g, [loc.latitude, loc.longitude]);
+                        if (rr.d > 300) return;          // bu guzergahta olmayan durak: yon karari icin kullanma
+                        score += Math.min(rr.d, 100) * 0.5;
+                        prog = rr.s - sn.s;              // en uzak gecerli duragin ilerisi/gerisi
+                        if (v.ring && v.loopLen) {       // Ringbahn: halkanin dikis yerinde ileri/geri karismasin
+                            prog = ((prog % v.loopLen) + v.loopLen) % v.loopLen;
+                            if (prog > v.loopLen / 2) prog -= v.loopLen;
+                        }
+                    });
+                    if (v.directional && prog != null && prog < -20) score += 1000;   // duraklar geride: yanlis yon
+                    if (v === self.variant) score -= 5;                              // gereksiz varyant degisimi olmasin
+                    if (score < bestScore) { bestScore = score; best = { g: v.g, variant: v }; }
+                });
+                return best && bestScore < 1000 ? best : null;   // dogru yonun guzergahi henuz yoksa gosterme
+            }
+
+            // Hattin varyantlari degisti (orn. OSM guzergahi geldi): araci ziplatmadan yeni varyanta tasir
+            rehome() {
+                if (!this.data) return;
+                const pick = this.pickGeom(this.data);
+                if (!pick) { this.knots = null; this.variant = null; this.hide(); return; }
+                this.variant = pick.variant;
+                if (this.knots && this.g) this.remap(pick.g); else this.g = pick.g;
+            }
+
             update(p, nowMs) {
-                const g = GEOM[this.line];
-                const vmax = this.isBus ? BUS.vmax : TRAIN.vmax;
+                const pick = this.pickGeom(p);
+                if (!pick) { this.knots = null; this.data = p; this.missed = 0; this.hide(); return; }
+                const g = pick.g;
+                this.variant = pick.variant;
+                const vmax = this.spec.vmax;
                 const prevS = (this.knots && this.g === g) ? this.sAt(nowMs) : null;
 
                 let sn = snap(g, p.pos, prevS, 2000);
@@ -1318,15 +1890,16 @@
 
             ensureBodies() {
                 if (this.bodies.length) return;
-                const n = this.isBus ? 1 : TRAIN.cars;
+                const sp = this.spec;
+                const n = sp.cars;
                 const self = this;
                 const stroke = delayBorderColor(this.data && this.data.delay);
                 for (let i = 0; i < n; i++) {
                     const icon = L.divIcon({
                         className: 'carriage-container', iconSize: [0, 0],
                         html: '<svg style="overflow: visible; pointer-events: none;">' +
-                              '<rect class="' + (this.isBus ? 'bus-body' : 'train-carriage') + '" rx="' + (this.isBus ? 3 : 2) + '" ry="' + (this.isBus ? 3 : 2) +
-                              '" fill="' + this.color + '" stroke="' + stroke + '" stroke-width="' + (this.isBus ? 2 : 1.4) +
+                              '<rect class="' + (this.isBus ? 'bus-body' : 'train-carriage') + '" rx="' + sp.rx + '" ry="' + sp.rx +
+                              '" fill="' + this.color + '" stroke="' + stroke + '" stroke-width="' + sp.strokeW +
                               '" style="filter: drop-shadow(0 1px 3px rgba(0,0,0,0.4));" /></svg>'
                     });
                     const m = L.marker(this.head || [0, 0], { icon: icon, keyboard: false }).addTo(map);
@@ -1344,19 +1917,18 @@
                 if (selectedVehicle !== this && !bounds.contains(this.head)) { this.hide(); return; }
                 this.hidden = false;
 
-                const detail = zoom >= (this.isBus ? BUS.detailZoom : TRAIN.detailZoom);
+                const sp = this.spec;
+                const detail = zoom >= sp.detailZoom;
                 const mpp = metersPerPixel(zoom);
 
                 if (detail) {
                     if (this.mode !== "body") { this.border.setLatLngs([]); this.core.setLatLngs([]); this.mode = "body"; }
                     this.ensureBodies();
-                    const len = this.isBus ? BUS.length : TRAIN.carLength;
-                    const wid = this.isBus ? BUS.width : TRAIN.carWidth;
-                    const pixLength = Math.max(this.isBus ? 16 : 14, len / mpp);
-                    const pixWidth = Math.max(this.isBus ? 6.5 : 5.5, wid / mpp);
+                    const pixLength = Math.max(sp.minPx[1], sp.carLength / mpp);
+                    const pixWidth = Math.max(sp.minPx[0], sp.carWidth / mpp);
                     for (let i = 0; i < this.bodies.length; i++) {
                         const b = this.bodies[i];
-                        const cs = this.isBus ? s - this.dir * BUS.length / 2 : s - this.dir * (i * TRAIN.spacing + TRAIN.spacing / 2);
+                        const cs = s - this.dir * (i * sp.spacing + sp.spacing / 2);
                         const c = pointAt(g, cs);
                         const ahead = pointAt(g, cs + this.dir * 1.5);
                         b.marker.setLatLng(c);
@@ -1377,7 +1949,7 @@
                         this.mode = "capsule";
                         this.lastWeightZoom = null;
                     }
-                    const len = this.isBus ? BUS.length : TRAIN.cars * TRAIN.spacing;
+                    const len = sp.cars * sp.spacing;
                     const seg = segmentBetween(g, s - this.dir * len, s);
                     if (this.lastWeightZoom !== zoom) {
                         const coreW = Math.max(3.5, Math.min(8.5, (zoom - 10) * 1.5 + 2));
@@ -1435,27 +2007,34 @@
         sharedPopup.on('remove', function() { selectedVehicle = null; });
 
         // ---------- BVG /radar sorgulari ----------
-        // Butun Berlin tek kutuda sorgulanirsa 256 arac sinirina takilir: U-Bahn alani 4 parca + M45 koridoru
-        const SUBWAY_ONLY = "&subway=true&suburban=false&tram=false&bus=false&ferry=false&express=false&regional=false";
-        const BUS_ONLY = "&subway=false&suburban=false&tram=false&bus=true&ferry=false&express=false&regional=false";
+        // Tek kutuda sorgu arac sinirina (300) takilir; alan parcalara bolunur:
+        // sehir ici 4 parca (U + S), S-Bahn dis halka 4 parca (Potsdam, Oranienburg, Bernau, Erkner, KW, BER...),
+        // otobus koridoru 1 parca (M45 Spandau-Zoo + 109 Tegel-Zoo)
+        const P = function(o) {
+            return "&subway=" + !!o.u + "&suburban=" + !!o.s + "&tram=false&bus=" + !!o.b + "&ferry=false&express=false&regional=false";
+        };
         const RADAR_BOXES = [
-            { north: 52.600, south: 52.505, west: 13.190, east: 13.415, products: SUBWAY_ONLY },
-            { north: 52.600, south: 52.505, west: 13.415, east: 13.640, products: SUBWAY_ONLY },
-            { north: 52.505, south: 52.410, west: 13.190, east: 13.415, products: SUBWAY_ONLY },
-            { north: 52.505, south: 52.410, west: 13.415, east: 13.640, products: SUBWAY_ONLY },
-            { north: 52.570, south: 52.503, west: 13.185, east: 13.340, products: BUS_ONLY }
+            { north: 52.600, south: 52.505, west: 13.190, east: 13.415, products: P({ u: 1, s: 1 }) },
+            { north: 52.600, south: 52.505, west: 13.415, east: 13.640, products: P({ u: 1, s: 1 }) },
+            { north: 52.505, south: 52.410, west: 13.190, east: 13.415, products: P({ u: 1, s: 1 }) },
+            { north: 52.505, south: 52.410, west: 13.415, east: 13.640, products: P({ u: 1, s: 1 }) },
+            { north: 52.780, south: 52.520, west: 12.950, east: 13.450, products: P({ s: 1 }) },
+            { north: 52.780, south: 52.520, west: 13.450, east: 13.950, products: P({ s: 1 }) },
+            { north: 52.520, south: 52.280, west: 12.950, east: 13.450, products: P({ s: 1 }) },
+            { north: 52.520, south: 52.280, west: 13.450, east: 13.950, products: P({ s: 1 }) },
+            { north: 52.570, south: 52.495, west: 13.185, east: 13.345, products: P({ b: 1 }) }
         ];
         let useProductFilter = true;   // sunucu filtreyi reddederse (HTTP 400) filtresiz sorguya gecilir
 
         function radarPath(b) {
             return "/radar?north=" + b.north + "&west=" + b.west + "&south=" + b.south + "&east=" + b.east +
-                   "&results=300&duration=30&frames=1&polylines=false&pretty=false" + (useProductFilter ? b.products : "");
+                   "&results=400&duration=30&frames=1&polylines=false&pretty=false" + (useProductFilter ? b.products : "");
         }
 
         function parseMovement(m) {
             if (!m || !m.line || !m.location || m.location.latitude == null) return null;
             const line = String(m.line.name || "").toUpperCase().replace(/\s+/g, "");
-            if (!TRACKED_LINES.has(line)) return null;
+            if (!lineKind(line)) return null;
 
             const allStops = Array.isArray(m.nextStopovers) ? m.nextStopovers : [];
             const nowMs = Date.now();
@@ -1545,14 +2124,17 @@
             vehicles.forEach(function(v) { v.render(t, zoom, bounds); });
             if (selectedVehicle && selectedVehicle.head && sharedPopup.isOpen()) sharedPopup.setLatLng(selectedVehicle.head);
         }
+        // Yuzlerce arac varken telefonu yormamak icin uzak zoom'da ~20, yakinda ~40 kare/sn
+        let lastRender = 0;
         function loop() {
+            const now = performance.now();
             if (stationsDirty) repositionStations();
-            renderAll();
+            if (now - lastRender >= (map.getZoom() < 14 ? 48 : 24)) { lastRender = now; renderAll(); }
             requestAnimationFrame(loop);
         }
         map.on('zoom', renderAll);   // zoom animasyonu sirasinda da govdeler olcegi takip etsin
         // U1 ofseti piksel cinsinden sabit kalsin diye zoom bitince U1 yeniden hesaplanir
-        map.on('zoomend', function() { rebuildDisplay("U1"); });
+        map.on('zoomend', function() { rebuildRoute("U1"); });
 
         // ========================================================
         // 10. DURAK KALKIS PANOSU (gercek BVG kalkislari)
@@ -1562,22 +2144,32 @@
         let currentStation = null;
         let stationReq = 0;
 
-        async function resolveStopId(name, coords, product) {
-            const key = name + "|" + product;
+        async function resolveStopId(st) {
+            if (st.stopId) return st.stopId;   // S-Bahn ve otobus duraklarinda BVG kimligi zaten var
+            const key = st.name + "|" + st.product;
             if (stopIdCache[key]) return stopIdCache[key];
-            const list = await apiGet("/locations/nearby?latitude=" + coords[0] + "&longitude=" + coords[1] +
+            const list = await apiGet("/locations/nearby?latitude=" + st.coords[0] + "&longitude=" + st.coords[1] +
                                       "&results=10&distance=500&linesOfStops=false&pretty=false");
             const stops = (Array.isArray(list) ? list : []).filter(function(s) { return s.type === "stop" || s.type === "station"; });
-            // En yakin "herhangi bir" durak degil, ilgili turu (U-Bahn / otobus) olan durak secilir
-            const pick = stops.find(function(s) { return s.products && s.products[product]; }) || stops[0];
+            // En yakin "herhangi bir" durak degil, ilgili turu (U-Bahn / S-Bahn / otobus) olan durak secilir
+            const pick = stops.find(function(s) { return s.products && s.products[st.product]; }) || stops[0];
             if (pick) stopIdCache[key] = pick.id;
             return pick ? pick.id : null;
         }
 
-        function openStation(name, coords, product, displayPos) {
-            currentStation = { name: name, coords: coords, product: product };
-            stationPopup.setLatLng(displayPos || coords).setContent(
-                '<div class="station-popup"><div class="popup-header"><span>' + esc(name) + '</span></div>' +
+        function lineOrder(l) {
+            const k = lineKind(l);
+            const n = parseInt(l.replace(/\D/g, ""), 10) || 0;
+            return (k === "ubahn" ? 0 : k === "sbahn" ? 1000 : 2000) + n;
+        }
+
+        function openStation(entry) {
+            currentStation = {
+                name: entry.name, coords: entry.coords, product: entry.product, stopId: entry.stopId,
+                lines: entry.lines.slice().sort(function(a, b) { return lineOrder(a) - lineOrder(b); })
+            };
+            stationPopup.setLatLng(entry.pos || entry.coords).setContent(
+                '<div class="station-popup"><div class="popup-header"><span>' + esc(entry.name) + '</span></div>' +
                 '<div class="muted">BVG canlı kalkışları yükleniyor...</div></div>'
             ).openOn(map);
             loadStation();
@@ -1587,16 +2179,16 @@
             const st = currentStation;
             if (!st) return;
             const req = ++stationReq;
-            const lines = STATION_LINES[st.name] || [];
+            const lines = st.lines;
             const grouped = {};
             lines.forEach(function(l) { grouped[l] = []; });
             let error = null;
 
             try {
-                const stopId = await resolveStopId(st.name, st.coords, st.product);
+                const stopId = await resolveStopId(st);
                 if (!stopId) throw new Error("Durak bulunamadı");
                 const data = await apiGet("/stops/" + encodeURIComponent(stopId) +
-                                          "/departures?duration=40&results=80&remarks=false&pretty=false");
+                                          "/departures?duration=40&results=100&remarks=false&pretty=false");
                 const deps = Array.isArray(data) ? data : (data.departures || []);
                 const nowMs = Date.now();
                 deps.forEach(function(dep) {
@@ -1622,7 +2214,7 @@
             } else {
                 lines.forEach(function(ln) {
                     html += '<div class="station-line-group"><div class="station-line-title">' +
-                        '<span class="vehicle-badge" style="background:' + (LINE_COLORS[ln] || "#475569") + ';">' + ln + '</span></div>';
+                        '<span class="vehicle-badge" style="background:' + lineColor(ln) + ';">' + esc(ln) + '</span></div>';
                     if (grouped[ln].length === 0) {
                         html += '<div style="font-size:11px;color:#94a3b8;">40 dk içinde sefer yok.</div>';
                     }
@@ -1691,7 +2283,8 @@
         // ========================================================
         // 12. BASLAT
         // ========================================================
-        loadStoredGeometry();
+        // Guzergahlar: once tarayicidaki kayit, yoksa / eskiyse OpenStreetMap
+        ["rail", "bus"].forEach(function(gr) { if (!loadStoredGroup(gr)) loadOSMGroup(gr); });
         updateGeomStatus();
         pollRadar();
         setInterval(pollRadar, POLL_MS);
