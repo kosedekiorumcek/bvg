@@ -1178,7 +1178,7 @@
             rail: { bbox: "52.28,12.90,52.80,13.95", filter: 'rel["type"="route"]["route"~"^(subway|light_rail|train)$"]["ref"~"^[US][0-9]+$"]' },
             bus: { bbox: "52.45,13.10,52.62,13.42", filter: 'rel["type"="route"]["route"="bus"]["ref"~"^(' + BUS_LINES.join("|") + ')$"]' }
         };
-        const GEOM_CACHE_KEY = "bvgRadar.geometry.v3";
+        const GEOM_CACHE_KEY = "bvgRadar.geometry.v4";   // v4: ham (birlestirilmemis) OSM verisi saklanir
         const CACHE_TTL = { OSM: 30 * 24 * 3600 * 1000, BVG: 7 * 24 * 3600 * 1000 };
         const geomStatusEl = document.getElementById('geom-status');
         const groupState = { rail: "bekliyor", bus: "bekliyor" };   // bekliyor / yukleniyor / OSM / kayitli / BVG
@@ -1297,7 +1297,10 @@
                 return m.type === "way" && m.geometry && m.geometry.length > 1 && !/platform|stop/.test(m.role || "");
             }).map(function(m) { return m.geometry.map(function(p) { return [p.lat, p.lon]; }); });
             if (!segs.length) return null;
-            const pieces = chainSegments(segs).map(function(p) { return simplify(p, 1.0); }).filter(function(p) { return p.length > 1; });
+            // Raylarda ileri-geri sivri cikintilar (iliskideki sira hatalari) temizlenir; otobuste donus
+            // donguleri gercek olabilecegi icin dokunulmaz
+            const pieces = chainSegments(segs).map(function(p) { return simplify(kind === "bus" ? p : despike(p), 1.0); })
+                .filter(function(p) { return p.length > 1; });
             const pts = flatten(pieces);
             if (pts.length < 2 || makeGeom(pts).total < 800) return null;
 
@@ -1365,18 +1368,20 @@
         }
 
         // ---------- Tek cizgi: paralel giden raylari birlestirme ----------
-        // Gidis-donus raylari 20 m'den yakinsa ikinci ray birinciye "yapistirilir"; sadece gercekten
-        // ayrilan kisimlar ayri cizilir. S-Bahn hatlari ayni renkte oldugu icin tum S-Bahn agi tek
-        // cizgi olarak ele alinir (ayni koridordaki farkli S hatlari da ust uste oturur).
+        // Ayni dogrultuda (en fazla 8 derece fark: yaklasan baglanti egrileri yapismasin), 15 m'den yakin ve en az 150 m boyunca birlikte giden
+        // raylar tek cizgiye birlestirilir; sadece gercekten ayrilan kisimlar ayri cizilir.
+        // Kesisen / kavsaktan gecen hatlar etkilenmez (dogrultu ve uzunluk sarti).
+        // S-Bahn hatlari ayni renkte oldugu icin tum S-Bahn agi tek cizgi olarak ele alinir;
         // U-Bahn'da her hat kendi icinde birlestirilir (farkli renkli hatlar birbirine yapismaz).
-        const MERGE_FULL = 20, MERGE_NONE = 40;   // metre: bu mesafenin altinda tam, ustunde hic yapistirma
+        const MERGE_DIST = 15, MERGE_ANGLE = 8, MERGE_MIN_RUN = 150, MERGE_BLEND = 40, MERGE_GAP_FILL = 60;
 
         function SegIndex() { this.cell = 100; this.cells = new Map(); this.segs = []; }
         SegIndex.prototype.add = function(pts) {
             for (let i = 0; i < pts.length - 1; i++) {
                 const a = [pts[i][1] * KX, pts[i][0] * KY], b = [pts[i + 1][1] * KX, pts[i + 1][0] * KY];
+                if (a[0] === b[0] && a[1] === b[1]) continue;
                 const id = this.segs.length;
-                this.segs.push([a, b]);
+                this.segs.push({ a: a, b: b, ang: Math.atan2(b[1] - a[1], b[0] - a[0]) });
                 const x0 = Math.floor(Math.min(a[0], b[0]) / this.cell), x1 = Math.floor(Math.max(a[0], b[0]) / this.cell);
                 const y0 = Math.floor(Math.min(a[1], b[1]) / this.cell), y1 = Math.floor(Math.max(a[1], b[1]) / this.cell);
                 for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
@@ -1386,23 +1391,33 @@
                 }
             }
         };
-        SegIndex.prototype.nearest = function(p) {
+        // Verilen dogrultuya paralel (ters yon de olur) en yakin parca. prevId: onceki noktada secilen parca;
+        // ona yakin bir parca neredeyse ayni uzakliktaysa o tercih edilir (komsu raya atlamasin)
+        SegIndex.prototype.nearest = function(p, ang, prevId) {
             const px = p[1] * KX, py = p[0] * KY;
             const cx = Math.floor(px / this.cell), cy = Math.floor(py / this.cell);
-            let bd = Infinity, bx = 0, by = 0;
+            const maxDiff = MERGE_ANGLE * Math.PI / 180;
+            let best = { d: Infinity, pt: null, id: -1 }, sticky = null;
             for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
                 const list = this.cells.get((cx + dx) + "," + (cy + dy));
                 if (!list) continue;
                 for (const id of list) {
-                    const s = this.segs[id], ax = s[0][0], ay = s[0][1], ux = s[1][0] - ax, uy = s[1][1] - ay;
-                    const L2 = ux * ux + uy * uy;
-                    let t = L2 > 0 ? ((px - ax) * ux + (py - ay) * uy) / L2 : 0;
+                    const s = this.segs[id];
+                    let diff = Math.abs(s.ang - ang) % Math.PI;
+                    if (diff > Math.PI / 2) diff = Math.PI - diff;
+                    const ax = s.a[0], ay = s.a[1], ux = s.b[0] - ax, uy = s.b[1] - ay, L2 = ux * ux + uy * uy;
+                    let t = ((px - ax) * ux + (py - ay) * uy) / L2;
                     t = Math.max(0, Math.min(1, t));
                     const qx = ax + t * ux, qy = ay + t * uy, d = Math.hypot(qx - px, qy - py);
-                    if (d < bd) { bd = d; bx = qx; by = qy; }
+                    // Farkli dogrultudaki ray sayilmaz; ama 6 m'den yakinsa fiziksel olarak ayni raydir
+                    // (kesisimlerdeki kisa temaslari zaten en az 150 m sarti eler)
+                    if (diff > maxDiff && d > 6) continue;
+                    const cand = { d: d, pt: [qy / KY, qx / KX], id: id };
+                    if (d < best.d) best = cand;
+                    if (prevId >= 0 && Math.abs(id - prevId) <= 3 && (!sticky || d < sticky.d)) sticky = cand;
                 }
             }
-            return { d: bd, pt: [by / KY, bx / KX] };
+            return sticky && sticky.d <= best.d + 3 ? sticky : best;
         };
 
         function densify(pts, step) {
@@ -1420,12 +1435,54 @@
         function canonicalize(pieces, index) {
             const outPieces = [], drawPieces = [];
             pieces.forEach(function(piece) {
-                const res = densify(piece, 25).map(function(p) {
-                    const n = index.nearest(p);
-                    const w = n.d <= MERGE_FULL ? 1 : n.d >= MERGE_NONE ? 0 : (MERGE_NONE - n.d) / (MERGE_NONE - MERGE_FULL);
-                    return { p: w > 0 ? [p[0] + (n.pt[0] - p[0]) * w, p[1] + (n.pt[1] - p[1]) * w] : p, w: w };
+                const pts = densify(piece, 20);
+                const n = pts.length;
+                const along = [0];
+                for (let i = 1; i < n; i++) along.push(along[i - 1] + distMeters(pts[i - 1], pts[i]));
+                // 1) Her nokta icin paralel en yakin ray
+                let prevId = -1;
+                const near = pts.map(function(p, i) {
+                    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
+                    const ang = Math.atan2((b[0] - a[0]) * KY, (b[1] - a[1]) * KX);
+                    const r = index.nearest(p, ang, prevId);
+                    prevId = r.d <= MERGE_DIST ? r.id : -1;
+                    return r;
+                });
+                const flag = near.map(function(r) { return r.d <= MERGE_DIST; });
+                // 2) Kisa bosluklari doldur, kisa yapisma parcalarini (kesisim, makas) iptal et
+                const runs = function(val) {
+                    const out = [];
+                    for (let i = 0; i < n;) {
+                        if (flag[i] !== val) { i++; continue; }
+                        let j = i;
+                        while (j + 1 < n && flag[j + 1] === val) j++;
+                        out.push([i, j]);
+                        i = j + 1;
+                    }
+                    return out;
+                };
+                runs(false).forEach(function(r) {
+                    if (r[0] > 0 && r[1] < n - 1 && along[r[1]] - along[r[0]] < MERGE_GAP_FILL &&
+                        near.slice(r[0], r[1] + 1).every(function(x) { return x.d < MERGE_DIST * 2; })) {
+                        for (let i = r[0]; i <= r[1]; i++) flag[i] = true;
+                    }
+                });
+                runs(true).forEach(function(r) {
+                    if (along[r[1]] - along[r[0]] < MERGE_MIN_RUN) for (let i = r[0]; i <= r[1]; i++) flag[i] = false;
+                });
+                // 3) Yumusak gecis: yapisma kenarindan itibaren MERGE_BLEND metrede 0 -> 1
+                const distToFree = new Array(n).fill(Infinity);
+                let last = -Infinity;
+                for (let i = 0; i < n; i++) { if (!flag[i]) last = along[i]; distToFree[i] = along[i] - last; }
+                last = Infinity;
+                for (let i = n - 1; i >= 0; i--) { if (!flag[i]) last = along[i]; distToFree[i] = Math.min(distToFree[i], last - along[i]); }
+                const res = pts.map(function(p, i) {
+                    if (!flag[i] || !near[i].pt) return { p: p, w: 0 };
+                    const w = Math.min(1, distToFree[i] / MERGE_BLEND);
+                    return { p: [p[0] + (near[i].pt[0] - p[0]) * w, p[1] + (near[i].pt[1] - p[1]) * w], w: w };
                 });
                 outPieces.push(simplify(res.map(function(r) { return r.p; }), 1.0));
+                // 4) Agdan ayrilan kisimlar (gecis bolgeleri dahil) ayrica cizilir
                 let run = [];
                 const flush = function() { if (run.length > 1 && polyLen(run) > 30) drawPieces.push(simplify(run, 1.0)); run = []; };
                 res.forEach(function(r, i) {
@@ -1455,7 +1512,8 @@
                     const idx = lineKind(line) === "sbahn" ? sIndex : new SegIndex();
                     const vs = byLine[line].slice().sort(function(a, b) { return variantLen(b) - variantLen(a); });
                     vs.forEach(function(v) {
-                        const r = canonicalize(v.pieces, idx);
+                        if (!v.rawPieces) v.rawPieces = v.pieces;   // kayit icin ham hali saklanir
+                        const r = canonicalize(v.rawPieces, idx);
                         v.pieces = r.pieces;
                         v.drawPieces = r.drawPieces;
                         r.drawPieces.forEach(function(p) { idx.add(p); });
@@ -1489,7 +1547,7 @@
                 if (!r.variants.some(function(v) { return v.source === source || (v.manual && source === "OSM"); })) return;
                 lines[line] = r.variants.filter(function(v) { return v.source !== "tahmini"; }).map(function(v) {
                     return v.manual ? { manual: true, s: roundStops(v.stops) }
-                                    : { p: v.pieces.map(roundPts), s: roundStops(v.stops), d: !!v.directional, r: !!v.ring };
+                                    : { p: (v.rawPieces || v.pieces).map(roundPts), s: roundStops(v.stops), d: !!v.directional, r: !!v.ring };
                 });
             });
             return { savedAt: Date.now(), source: source, lines: lines };
@@ -1502,6 +1560,7 @@
                 const c = readCache();
                 c[group] = serializeGroup(group, source);
                 localStorage.setItem(GEOM_CACHE_KEY, JSON.stringify(c));
+                localStorage.removeItem("bvgRadar.geometry.v3");
                 localStorage.removeItem("bvgRadar.geometry.v2");
                 localStorage.removeItem("bvgRadar.lineGeometry.v1");
             } catch (e) { /* depolama kapali/dolu: sadece bir sonraki acilista tekrar indirilir */ }
