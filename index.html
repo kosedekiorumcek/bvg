@@ -125,8 +125,11 @@
         const DELAY_BAD_SEC = 180;        // 3 dk+  => kirmizi kenar
 
         // Govde boyutlari (ilk surumdeki degerler)
-        const TRAIN = { cars: 6, carLength: 15.0, carWidth: 3.0, spacing: 16.2, detailZoom: 15.25 };
-        const BUS = { length: 36.0, width: 6.0, detailZoom: 14.5 };
+        // vmax: aracin asla gecemeyecegi hiz (m/s). U-Bahn ~75 km/sa, otobus ~54 km/sa
+        const TRAIN = { cars: 6, carLength: 15.0, carWidth: 3.0, spacing: 16.2, detailZoom: 15.25, vmax: 21 };
+        const BUS = { length: 36.0, width: 6.0, detailZoom: 14.5, vmax: 15 };
+        const CATCHUP_RATE = 1.5;         // Geride kalan arac en fazla normal hizinin 1.5 katiyla yetisir
+        const SLOWDOWN_RATE = 0.35;       // Ileride kalan arac geri gitmez, normal hizinin %35'iyle ilerleyip bekler
 
         // Istersen konsolda bvgExportGeometry() calistirip ciktiyi buraya yapistirabilirsin;
         // o zaman gercek hat cizgileri her acilista internete gerek kalmadan hazir olur.
@@ -1127,9 +1130,11 @@
                 this.isBus = p.line === "M45";
                 this.color = LINE_COLORS[p.line] || "#475569";
                 this.knots = null;
-                this.offset = 0;
-                this.tBlend = 0;
+                this.warp = null;     // yeni veriye yumusak uyum (bkz. effTime)
+                this.T = 0;
+                this.vCruise = 10;
                 this.dir = 1;
+                this.dirLocked = false;
                 this.missed = 0;
                 this.head = null;
                 this.hidden = true;
@@ -1147,96 +1152,158 @@
 
             update(p, nowMs) {
                 const g = GEOM[this.line];
+                const vmax = this.isBus ? BUS.vmax : TRAIN.vmax;
                 const prevS = (this.knots && this.g === g) ? this.sAt(nowMs) : null;
 
                 let sn = snap(g, p.pos, prevS, 2000);
                 if (prevS == null || sn.d > 150) { const s2 = snap(g, p.pos); if (s2.d < sn.d) sn = s2; }
                 this.offGeom = sn.d > 500;
 
-                const knots = [{ t: nowMs, s: sn.s }];
+                // 1) Siradaki duraklari hatta oturt
+                const raw = [];
                 let hint = sn.s;
                 p.stops.forEach(function(st) {
                     const loc = st.stop && st.stop.location;
                     if (!loc || loc.latitude == null) return;
                     const ss = snap(g, [loc.latitude, loc.longitude], hint, 8000);
                     if (ss.d > 500) return;
-                    const last = knots[knots.length - 1];
-                    let arr = toMs(st.arrival) || toMs(st.plannedArrival) || toMs(st.departure) || toMs(st.plannedDeparture);
-                    let dep = toMs(st.departure) || toMs(st.plannedDeparture) || arr;
+                    const arr = toMs(st.arrival) || toMs(st.plannedArrival) || toMs(st.departure) || toMs(st.plannedDeparture);
+                    const dep = toMs(st.departure) || toMs(st.plannedDeparture) || arr;
                     if (!arr) return;
-                    arr = Math.max(arr, last.t + 1000);
-                    dep = Math.max(dep, arr);
-                    knots.push({ t: arr, s: ss.s, stop: st.stop.name });
-                    if (dep > arr) knots.push({ t: dep, s: ss.s, stop: st.stop.name });
+                    raw.push({ s: ss.s, arr: arr, dep: Math.max(dep, arr), stop: st.stop.name });
                     hint = ss.s;
                 });
 
-                let newDir = 0;
-                for (let k = 1; k < knots.length; k++) {
-                    const d = knots[k].s - knots[0].s;
-                    if (Math.abs(d) > 5) { newDir = Math.sign(d); break; }
+                // 2) Yon: aractan en uzak duraga net hareketle belirlenir ve sefer boyunca kilitlenir
+                //    (durakta beklerken konumun durak noktasini birkac metre gecmesi artik treni ters cevirmez)
+                const far = raw.length ? raw[raw.length - 1].s - sn.s : 0;
+                let cand = 0;
+                if (Math.abs(far) > 30) cand = Math.sign(far);
+                else if (prevS != null && Math.abs(sn.s - prevS) > 30) cand = Math.sign(sn.s - prevS);
+                if (cand) {
+                    if (!this.dirLocked) {
+                        this.dir = cand;
+                        if (Math.abs(far) > 150) this.dirLocked = true;
+                    } else if (cand !== this.dir && Math.abs(far) > 400) {
+                        this.dir = cand;   // gercek yon degisimi (ornegin hat sonunda geri donus)
+                    }
                 }
-                if (!newDir && prevS != null && Math.abs(sn.s - prevS) > 5) newDir = Math.sign(sn.s - prevS);
-                if (newDir) this.dir = newDir;
+                const dir = this.dir;
 
-                this.offset = prevS != null ? prevS - sn.s : 0;
-                if (Math.abs(this.offset) > 1000) this.offset = 0;   // cok buyuk fark: dogrudan atla
-                this.tBlend = nowMs;
+                // 3) Ileriye dogru (monoton) ve hiz sinirli zaman cizelgesi
+                const knots = [{ t: nowMs, s: sn.s }];
+                raw.forEach(function(r) {
+                    const last = knots[knots.length - 1];
+                    const s = dir > 0 ? Math.max(r.s, last.s) : Math.min(r.s, last.s);   // asla geri degil
+                    const minTravel = Math.abs(s - last.s) / vmax * 1000;                // asla vmax'tan hizli degil
+                    const arr = Math.max(r.arr, last.t + minTravel);
+                    const dwell = Math.min(r.dep - r.arr, 30000);
+                    const dep = Math.max(r.dep, arr + Math.min(dwell, 10000));
+                    knots.push({ t: arr, s: s, stop: r.stop });
+                    if (dep > arr) knots.push({ t: dep, s: s, stop: r.stop });
+                });
+
+                // Seyir hizi: ilk hareketli parcanin hizi (geride kalinca yetisme hesabi icin)
+                let vCruise = vmax * 0.6;
+                for (let k = 1; k < knots.length; k++) {
+                    const ds = Math.abs(knots[k].s - knots[k - 1].s), dt = knots[k].t - knots[k - 1].t;
+                    if (ds > 5 && dt > 0) { vCruise = Math.max(4, Math.min(vmax, ds / dt * 1000)); break; }
+                }
+
                 this.knots = knots;
                 this.g = g;
+                this.T = nowMs;
+                this.vCruise = vCruise;
+                this.warp = null;
                 this.data = p;
                 this.missed = 0;
 
+                // 4) Yumusak uyum: ekrandaki arac nerede kaldiysa oradan devam eder
+                if (prevS != null && Math.abs(prevS - sn.s) < 1500) {
+                    const ahead = (prevS - sn.s) * dir;   // >0: ekrandaki arac yeni veriden ileride
+                    if (ahead > 1) {
+                        // Geri gitmek yerine yavaslar: yeni modelin o noktaya varacagi ana kadar agir ilerler
+                        const lead = this.timeAtS(prevS) - nowMs;
+                        if (lead > 0 && lead < 120000) this.warp = { lead: lead };
+                    } else if (ahead < -1) {
+                        // Geride: sinirli hizlanmayla yetisir (ani sicrama yok)
+                        const lag = (-ahead) / vCruise * 1000;
+                        this.warp = { lag: lag, B: Math.max(BLEND_MS, lag / (CATCHUP_RATE - 1)) };
+                    }
+                }
+
                 const bc = delayBorderColor(p.delay);
                 this.border.setStyle({ color: bc });
-                this.bodies.forEach(function(b) { if (b.rect) b.rect.setAttribute('stroke', bc === "#ffffff" ? "#ffffff" : bc); });
+                this.bodies.forEach(function(b) { if (b.rect) b.rect.setAttribute('stroke', bc); });
+            }
+
+            // Modelin s noktasina ilk ulastigi an
+            timeAtS(s) {
+                const k = this.knots, dir = this.dir;
+                if ((s - k[0].s) * dir <= 0) return k[0].t;
+                for (let i = 1; i < k.length; i++) {
+                    const a = k[i - 1], b = k[i];
+                    if ((s - b.s) * dir <= 0 && Math.abs(b.s - a.s) > 0.01) {
+                        return a.t + (b.t - a.t) * (s - a.s) / (b.s - a.s);
+                    }
+                }
+                const last = k[k.length - 1];
+                return last.t + Math.abs(s - last.s) / this.vCruise * 1000;
+            }
+
+            // Gercek saati "model saatine" cevirir: yetisirken biraz hizli, ilerideyken yavas akar.
+            // Boylece arac hicbir zaman geri gitmez ve ani hizlanmaz.
+            effTime(t) {
+                const w = this.warp;
+                if (!w) return t;
+                const dt = t - this.T;
+                if (w.lag) return dt >= w.B ? t : t - w.lag * (1 - dt / w.B);
+                return Math.max(t, this.T + w.lead + dt * SLOWDOWN_RATE);
+            }
+
+            modelS(te) {
+                const k = this.knots;
+                if (te <= k[0].t) return k[0].s - this.dir * this.vCruise * (k[0].t - te) / 1000;
+                for (let i = 1; i < k.length; i++) {
+                    if (te <= k[i].t) {
+                        const a = k[i - 1], b = k[i];
+                        return b.t > a.t ? a.s + (b.s - a.s) * (te - a.t) / (b.t - a.t) : b.s;
+                    }
+                }
+                return k[k.length - 1].s;
             }
 
             // Hat geometrisi degistiginde (gercek ray geldi / U1 ofseti zoomla degisti) modeli yeni hatta tasir
             remap(newG) {
                 if (!this.knots || !this.g || this.g === newG) { this.g = newG; return; }
                 const oldG = this.g;
-                const blendS = this.sAt(Date.now());
+                const s0 = this.knots[0].s;
+                const aheadPt = pointAt(oldG, s0 + this.dir * 50);
                 let hint = null;
                 this.knots.forEach(function(k) {
                     const r = snap(newG, pointAt(oldG, k.s), hint, 3000);
                     k.s = r.s;
                     hint = r.s;
                 });
-                // Suregelen yumusak gecisi koru: ekrandaki konum ziplamasin
-                const now = Date.now();
-                const b = Math.max(0, 1 - (now - this.tBlend) / BLEND_MS);
-                this.offset = 0;
-                if (b > 0) {
-                    this.g = newG;
-                    const desired = snap(newG, pointAt(oldG, blendS), this.knots[0].s, 3000).s;
-                    this.offset = (desired - this.sAt(now)) / b;
-                }
-                for (let k = 1; k < this.knots.length; k++) {
-                    const d = this.knots[k].s - this.knots[0].s;
-                    if (Math.abs(d) > 5) { this.dir = Math.sign(d); break; }
-                }
+                const aheadS = snap(newG, aheadPt, this.knots[0].s, 500).s;
+                if (Math.abs(aheadS - this.knots[0].s) > 5) this.dir = Math.sign(aheadS - this.knots[0].s);
                 this.g = newG;
             }
 
             // Zaman t'deki konum (hat uzerindeki mesafe) + durumu
             state(t) {
+                const te = this.effTime(t);
                 const k = this.knots;
-                let s = k[k.length - 1].s, dwelling = true, nextIdx = k.length - 1;
-                if (t <= k[0].t) { s = k[0].s; nextIdx = Math.min(1, k.length - 1); dwelling = k.length < 2 || Math.abs(k[1].s - k[0].s) < 1; }
-                else {
+                let dwelling = true, nextIdx = k.length - 1;
+                if (te <= k[0].t) {
+                    nextIdx = Math.min(1, k.length - 1);
+                    dwelling = k.length < 2 || Math.abs(k[1].s - k[0].s) < 1;
+                } else {
                     for (let i = 1; i < k.length; i++) {
-                        if (t <= k[i].t) {
-                            const a = k[i - 1], b = k[i];
-                            s = a.s + (b.s - a.s) * (t - a.t) / (b.t - a.t);
-                            dwelling = Math.abs(b.s - a.s) < 1;
-                            nextIdx = i;
-                            break;
-                        }
+                        if (te <= k[i].t) { dwelling = Math.abs(k[i].s - k[i - 1].s) < 1; nextIdx = i; break; }
                     }
                 }
-                const blend = Math.max(0, 1 - (t - this.tBlend) / BLEND_MS);
-                return { s: s + this.offset * blend, dwelling: dwelling, next: k[nextIdx], prevKnot: k[Math.max(0, nextIdx - 1)] };
+                return { s: this.modelS(te), te: te, dwelling: dwelling, next: k[nextIdx] };
             }
             sAt(t) { return this.state(t).s; }
 
@@ -1337,7 +1404,7 @@
             const status = st.dwelling
                 ? '<span class="vehicle-status-tag status-dwell">Durakta bekliyor</span>'
                 : '<span class="vehicle-status-tag status-run">Seyir halinde</span>';
-            const eta = st.next ? Math.max(0, (st.next.t - Date.now()) / 1000) : 0;
+            const eta = st.next ? Math.max(0, (st.next.t - st.te) / 1000) : 0;
             const nextName = st.next && st.next.stop ? st.next.stop : (d.stops[0] ? d.stops[0].stop.name : "--");
 
             let html = '<div class="vehicle-popup">' +
