@@ -58,6 +58,24 @@
         .train-carriage, .bus-body { cursor: pointer; pointer-events: auto !important; }
         .station-node { cursor: pointer; filter: drop-shadow(0 0 2px rgba(0,0,0,0.35)); }
 
+        /* Konumum: mavi nokta + konum dugmesi */
+        .loc-icon { background: none; border: none; }
+        .loc-dot {
+            position: absolute; left: -9px; top: -9px; width: 18px; height: 18px; border-radius: 50%;
+            background: #2563eb; border: 3px solid #fff; box-sizing: border-box;
+            box-shadow: 0 1px 4px rgba(0,0,0,0.45); animation: locPulse 2s ease-out infinite;
+        }
+        @keyframes locPulse {
+            0%   { box-shadow: 0 1px 4px rgba(0,0,0,0.45), 0 0 0 0 rgba(37,99,235,0.45); }
+            70%  { box-shadow: 0 1px 4px rgba(0,0,0,0.45), 0 0 0 14px rgba(37,99,235,0); }
+            100% { box-shadow: 0 1px 4px rgba(0,0,0,0.45), 0 0 0 0 rgba(37,99,235,0); }
+        }
+        .loc-btn { display: flex !important; align-items: center; justify-content: center; width: 30px; height: 30px;
+                   background: #fff; cursor: pointer; color: #475569; }
+        .loc-btn svg { width: 18px; height: 18px; }
+        .loc-btn.active { color: #2563eb; }
+        .loc-btn.err { color: #dc2626; }
+
         /* Popup'lar */
         .vehicle-popup, .station-popup { font-size: 12px; line-height: 1.5; min-width: 240px; }
         .popup-header {
@@ -151,7 +169,7 @@
         const PRESET_LINE_GEOMETRY = null;
 
         // Ust barda gorunur: telefonda hangi surumun yuklendigini kontrol etmek icin
-        const APP_VERSION = "2026-12-06.3";
+        const APP_VERSION = "2026-12-06.4";
 
         // ========================================================
         // 2. HARITA
@@ -2429,7 +2447,106 @@
         }, 1000);
 
         // ========================================================
-        // 12. BASLAT
+        // 12. KONUMUM: mavi nokta + acilista oraya odaklanma
+        // ========================================================
+        // Telefonda (veya ana ekrana eklenmis uygulamada) acilista konum izni istenir ve harita bir kez
+        // konumuna yakinlasir. Masaustunde sadece konum dugmesine basinca calisir (izin zaten verilmisse
+        // nokta sessizce gosterilir). Uygulama arka plandayken konum takibi durur (pil icin).
+        const BERLIN_BOUNDS = L.latLngBounds([52.28, 12.90], [52.80, 13.95]);
+        const IS_MOBILE = !!(window.matchMedia &&
+            (window.matchMedia('(pointer: coarse)').matches || window.matchMedia('(display-mode: standalone)').matches));
+        map.createPane('locPane').style.zIndex = 650;   // araclarin ustunde, popup'larin altinda
+        const locIcon = L.divIcon({ className: 'loc-icon', iconSize: [0, 0], html: '<div class="loc-dot"></div>' });
+        let locMarker = null, locCircle = null, lastLoc = null, watchId = null;
+        let locWanted = false, centeredOnce = false, centerOnNextFix = false;
+
+        const LocateControl = L.Control.extend({
+            options: { position: 'topleft' },
+            onAdd: function() {
+                const wrap = L.DomUtil.create('div', 'leaflet-bar leaflet-control');
+                const btn = L.DomUtil.create('a', 'loc-btn', wrap);
+                btn.href = '#';
+                btn.title = 'Konumuma git';
+                btn.setAttribute('role', 'button');
+                btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">' +
+                    '<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/></svg>';
+                L.DomEvent.disableClickPropagation(wrap);
+                L.DomEvent.on(btn, 'click', function(e) {
+                    L.DomEvent.preventDefault(e);
+                    if (lastLoc) map.setView(lastLoc.ll, Math.max(map.getZoom(), 16));
+                    else centerOnNextFix = true;
+                    startLocation();
+                });
+                return wrap;
+            }
+        });
+        const locBtn = new LocateControl().addTo(map).getContainer().querySelector('.loc-btn');
+
+        function onLocation(pos) {
+            const ll = [pos.coords.latitude, pos.coords.longitude];
+            const acc = pos.coords.accuracy || 0;
+            lastLoc = { ll: ll, acc: acc };
+            if (!locMarker) {
+                locCircle = L.circle(ll, { radius: acc, pane: 'locPane', color: '#2563eb', weight: 1, opacity: 0.4,
+                                           fillColor: '#2563eb', fillOpacity: 0.1, interactive: false }).addTo(map);
+                locMarker = L.marker(ll, { icon: locIcon, pane: 'locPane', interactive: false, keyboard: false }).addTo(map);
+            } else {
+                locMarker.setLatLng(ll);
+                locCircle.setLatLng(ll).setRadius(acc);
+            }
+            locBtn.classList.add('active');
+            locBtn.classList.remove('err');
+            locBtn.title = 'Konumuma git (±' + Math.round(acc) + ' m)';
+
+            // Acilista bir kez: sadece telefonda, Berlin bolgesindeyken ve konum yeterince kesinse.
+            // Sonrasinda haritayi kaydirsan da seni geri cekmez; geri donmek icin konum dugmesi var.
+            const autoCenter = !centeredOnce && IS_MOBILE && BERLIN_BOUNDS.contains(ll) && acc < 1500;
+            if (centerOnNextFix || autoCenter) {
+                centeredOnce = true;
+                centerOnNextFix = false;
+                map.setView(ll, Math.max(map.getZoom(), 15));
+            }
+        }
+
+        function onLocationError(err) {
+            centerOnNextFix = false;
+            locBtn.classList.remove('active');
+            locBtn.classList.add('err');
+            locBtn.title = err && err.code === 1
+                ? 'Konum izni verilmedi (tarayıcı / telefon ayarlarından bu site için açabilirsin)'
+                : 'Konum alınamadı';
+            if (err && err.code === 1) stopLocation(true);
+        }
+
+        function startLocation() {
+            locWanted = true;
+            if (!('geolocation' in navigator) || watchId !== null) return;
+            watchId = navigator.geolocation.watchPosition(onLocation, onLocationError,
+                { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 });
+        }
+        function stopLocation(forget) {
+            if (watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; }
+            if (forget) locWanted = false;
+        }
+
+        document.addEventListener("visibilitychange", function() {
+            if (document.visibilityState === "hidden") stopLocation(false);
+            else if (locWanted) startLocation();
+        });
+
+        if (!('geolocation' in navigator)) {
+            locBtn.classList.add('err');
+            locBtn.title = 'Bu tarayıcı konum desteklemiyor';
+        } else if (IS_MOBILE) {
+            startLocation();
+        } else if (navigator.permissions && navigator.permissions.query) {
+            navigator.permissions.query({ name: 'geolocation' })
+                .then(function(st) { if (st.state === 'granted') startLocation(); })
+                .catch(function() {});
+        }
+
+        // ========================================================
+        // 13. BASLAT
         // ========================================================
         // Yenile: sayfayi tarayici onbellegini atlayarak bastan yukler (takilma olursa / yeni surum icin).
         // Guzergah kaydi ve hat secimi korunur, yani yeniden yukleme hizlidir.
