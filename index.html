@@ -39,7 +39,14 @@
         .pulse-led.err  { background: #ef4444; box-shadow: 0 0 6px #ef4444; }
         .muted { color: #64748b; }
         .badges-wrapper { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
-        .line-tag { padding: 2px 7px; border-radius: 4px; font-size: 11px; font-weight: bold; color: #fff; box-shadow: 0 1px 2px rgba(0,0,0,0.25); }
+        .line-tag { padding: 2px 7px; border-radius: 4px; font-size: 11px; font-weight: bold; color: #fff; box-shadow: 0 1px 2px rgba(0,0,0,0.25);
+                    cursor: pointer; user-select: none; transition: opacity 0.15s, background-color 0.15s; }
+        .line-tag.off { background-color: #cbd5e1 !important; color: #64748b; box-shadow: none; }
+        .line-tag.on { outline: 2px solid #0f172a; outline-offset: 1px; }
+        .ctrl-btn { font: 600 12px 'Segoe UI', Tahoma, sans-serif; padding: 3px 9px; border-radius: 5px; border: 1px solid #94a3b8;
+                    background: #fff; color: #0f172a; cursor: pointer; }
+        .ctrl-btn:active { background: #e2e8f0; }
+        .ctrl-btn:disabled { opacity: 0.6; cursor: default; }
         .legend { font-size: 11px; color: #475569; display: flex; gap: 8px; align-items: center; margin-left: 6px; }
         .legend i { display: inline-block; width: 14px; height: 6px; border-radius: 3px; border: 2px solid; margin-right: 3px; vertical-align: 0; background: #64748b; }
 
@@ -82,6 +89,7 @@
 
     <header>
         <div class="status-container">
+            <button id="refresh-btn" class="ctrl-btn" title="Sayfayı önbelleği atlayarak yeniden yükle">↻ Yenile</button>
             <span class="pulse-led" id="api-led"></span>
             <span id="api-status">BVG'ye bağlanılıyor...</span>
             <span id="fleet-count" class="muted">0 araç</span>
@@ -89,6 +97,7 @@
             <span id="delay-count" style="color:#dc2626; font-weight:bold;">0 gecikmeli</span>
             <span id="live-clock" style="color:#0284c7; font-weight:bold;">--:--:--</span>
             <span id="geom-status" class="muted" style="font-size:11px;"></span>
+            <span id="app-version" class="muted" style="font-size:10px;"></span>
         </div>
         <div class="badges-wrapper" id="badges-container">
             <span class="legend">
@@ -140,6 +149,9 @@
         // Istersen konsolda bvgExportGeometry() calistirip ciktiyi buraya yapistirabilirsin;
         // o zaman gercek hat cizgileri her acilista internete gerek kalmadan hazir olur.
         const PRESET_LINE_GEOMETRY = null;
+
+        // Ust barda gorunur: telefonda hangi surumun yuklendigini kontrol etmek icin
+        const APP_VERSION = "2026-12-06.3";
 
         // ========================================================
         // 2. HARITA
@@ -934,6 +946,7 @@
             });
             if (!r.layer) r.layer = L.polyline([], lineStyle(line)).addTo(map);
             r.layer.setLatLngs(drawn);
+            styleRoute(line);
             markStationsDirty(line);
         }
 
@@ -979,12 +992,68 @@
             if (!STATION_LINES[name]) STATION_LINES[name] = [];
             if (STATION_LINES[name].indexOf(line) === -1) STATION_LINES[name].push(line);
         }
+        // ---------- Hat secimi: ust bardaki hatlara tiklayinca secilenler renkli, digerleri gri ----------
+        // Birden fazla hat secilebilir; secili hatta tekrar tiklamak secimi kaldirir, secim bosalinca hepsi normal.
+        const GRAY = "#9ca3af";
+        const SELECTION_KEY = "bvgRadar.selection";
+        const selectedLines = new Set();   // bos = hepsi normal
+        const badgeEls = {};
+
+        function selKey(line) { return lineKind(line) === "sbahn" ? "S-Bahn" : line; }   // S-Bahn tek dugme
+        function isLineActive(line) { return selectedLines.size === 0 || selectedLines.has(selKey(line)); }
+
         function addBadge(text, color) {
             const b = document.createElement('span');
             b.className = 'line-tag';
             b.style.backgroundColor = color;
             b.innerText = text;
+            b.title = text + " hattını seç / bırak";
+            b.addEventListener('click', function() {
+                if (selectedLines.has(text)) selectedLines.delete(text); else selectedLines.add(text);
+                applyHighlight();
+            });
+            badgeEls[text] = b;
             badgesContainer.insertBefore(b, legendEl);
+        }
+        function styleRoute(line) {
+            const r = ROUTES[line];
+            if (!r || !r.layer) return;
+            const base = lineStyle(line);
+            if (isLineActive(line)) {
+                r.layer.setStyle({ color: base.color, opacity: base.opacity });
+                if (selectedLines.size) r.layer.bringToFront();
+            } else {
+                r.layer.setStyle({ color: GRAY, opacity: 0.3 });
+            }
+        }
+        function styleStation(e) {
+            // Otobus duragi: sadece o duragi kullanan otobus hatlarina bakilir. Adinda U-Bahn gecse bile
+            // ("U Richard-Wagner-Platz") metro hatti secilince renklenmez; metro kalkislari yine panoda gorunur.
+            const lines = e.variants ? e.variants.map(function(v) { return v.line; }) : e.lines;
+            const act = selectedLines.size === 0 || lines.some(isLineActive);
+            if (act) {
+                e.marker.setStyle({ color: e.baseColor, opacity: 1, fillOpacity: 1 });
+                if (selectedLines.size) e.marker.bringToFront();
+            } else {
+                e.marker.setStyle({ color: GRAY, opacity: 0.35, fillOpacity: 0.3 });
+            }
+        }
+        function applyHighlight() {
+            try { localStorage.setItem(SELECTION_KEY, JSON.stringify(Array.from(selectedLines))); } catch (e) { /* onemli degil */ }
+            const any = selectedLines.size > 0;
+            Object.keys(badgeEls).forEach(function(k) {
+                badgeEls[k].classList.toggle('on', selectedLines.has(k));
+                badgeEls[k].classList.toggle('off', any && !selectedLines.has(k));
+            });
+            Object.keys(ROUTES).forEach(styleRoute);
+            vehicles.forEach(function(v) { v.applyStyle(); });
+            stationMarkers.forEach(styleStation);
+        }
+        function restoreSelection() {
+            try {
+                (JSON.parse(localStorage.getItem(SELECTION_KEY) || "[]") || []).forEach(function(k) { if (badgeEls[k]) selectedLines.add(k); });
+            } catch (e) { /* bozuk kayit: hepsi */ }
+            applyHighlight();
         }
 
         // S-Bahn cizgileri U-Bahn'in ve araclarin altinda kalsin diye ayri katmanda
@@ -1006,9 +1075,10 @@
         // entry.variants varsa (otobus duragi) o yonun guzergahina, yoksa hatlarin raylarina oturtulur
         function addStationMarker(name, coords, lines, product, style, extra) {
             const marker = L.circleMarker(coords, style).addTo(map);
-            const entry = Object.assign({ name: name, coords: coords, lines: lines, product: product, marker: marker, pos: coords, stopId: null, variants: null }, extra || {});
+            const entry = Object.assign({ name: name, coords: coords, lines: lines, product: product, marker: marker, pos: coords, stopId: null, variants: null, baseColor: style.color }, extra || {});
             marker.on('click', function() { openStation(entry); });
             stationMarkers.push(entry);
+            styleStation(entry);
             markStationsDirty();
             return entry;
         }
@@ -1029,7 +1099,10 @@
             const uName = Object.keys(KML_STATIONS).find(function(n) { return m[1].indexOf(n) === 0; });
             return uName && STATION_LINES[uName] ? STATION_LINES[uName].filter(function(l) { return lineKind(l) === "ubahn"; }) : [];
         }
-        function addLineToEntry(entry, line) { if (entry.lines.indexOf(line) === -1) entry.lines.push(line); }
+        function addLineToEntry(entry, line) {
+            if (entry.lines.indexOf(line) === -1) entry.lines.push(line);
+            styleStation(entry);   // sonradan eklenen hatlar da secime gore boyansin
+        }
 
         function snapPoint(g, p, hintS, win) {
             const r = snap(g, p, hintS, win);
@@ -1114,9 +1187,11 @@
                 let entry = stationMarkers.find(function(e) {
                     if (e.variants) return false;
                     if (st.id && e.stopId === st.id) return true;
+                    const dist = distMeters(e.coords, st.coords);
+                    if (dist < 120) return true;   // ayni istasyonun farkli adla kayitli peronlari (orn. Hauptbahnhof)
                     const en = normName(e.name);
                     const same = en === nn || (en.length >= 5 && nn.length >= 5 && (en.indexOf(nn) === 0 || nn.indexOf(en) === 0));
-                    return same && distMeters(e.coords, st.coords) < 500;
+                    return same && dist < 500;
                 });
                 if (!entry) entry = addStationMarker(st.name, st.coords, [], "suburban", STYLE_S);
                 addLineToEntry(entry, line);
@@ -1738,6 +1813,21 @@
                 this.core = L.polyline([], { color: this.color, weight: 5, opacity: 1, lineCap: 'round', lineJoin: 'round' }).addTo(map);
                 this.border.on('click', click);
                 this.core.on('click', click);
+                this.applyStyle();
+            }
+
+            // Secili hat degilse gri ve soluk; seciliyse normal renk + gecikme kenarligi
+            applyStyle() {
+                const act = isLineActive(this.line);
+                const bc = act ? delayBorderColor(this.data ? this.data.delay : null) : "#e5e7eb";
+                const fill = act ? this.color : GRAY;
+                this.border.setStyle({ color: bc, opacity: act ? 0.95 : 0.35 });
+                this.core.setStyle({ color: fill, opacity: act ? 1 : 0.4 });
+                this.bodies.forEach(function(b) {
+                    if (!b.rect) { b.el = b.marker.getElement(); b.rect = b.el ? b.el.querySelector('rect') : null; }
+                    if (b.rect) { b.rect.setAttribute('fill', fill); b.rect.setAttribute('stroke', bc); b.rect.style.opacity = act ? 1 : 0.4; }
+                });
+                if (act && selectedLines.size) { this.border.bringToFront(); this.core.bringToFront(); }
             }
 
             // Aracin hangi varyantta (yon / kol) gittigini bulur: konuma yakin VE siradaki duraklari ileride olan
@@ -1863,9 +1953,7 @@
                     }
                 }
 
-                const bc = delayBorderColor(p.delay);
-                this.border.setStyle({ color: bc });
-                this.bodies.forEach(function(b) { if (b.rect) b.rect.setAttribute('stroke', bc); });
+                this.applyStyle();
             }
 
             // Modelin s noktasina ilk ulastigi an
@@ -1965,6 +2053,7 @@
                     m.on('click', function() { openVehiclePopup(self); });
                     this.bodies.push({ marker: m, el: null, rect: null });
                 }
+                this.applyStyle();
             }
 
             render(t, zoom, bounds) {
@@ -2342,6 +2431,25 @@
         // ========================================================
         // 12. BASLAT
         // ========================================================
+        // Yenile: sayfayi tarayici onbellegini atlayarak bastan yukler (takilma olursa / yeni surum icin).
+        // Guzergah kaydi ve hat secimi korunur, yani yeniden yukleme hizlidir.
+        document.getElementById('app-version').innerText = "v" + APP_VERSION;
+        document.getElementById('refresh-btn').addEventListener('click', async function() {
+            this.disabled = true;
+            this.innerText = "↻ Yenileniyor…";
+            try {
+                // Telefona uygulama olarak kurulduysa (service worker) onun da yeni surumu kontrol etmesi istenir
+                if ('serviceWorker' in navigator) {
+                    const regs = await navigator.serviceWorker.getRegistrations();
+                    await Promise.all(regs.map(function(r) { return r.update().catch(function() {}); }));
+                }
+            } catch (e) { /* yoksa onemli degil */ }
+            const u = new URL(location.href);
+            u.searchParams.set("v", Date.now());   // HTML'in eski kopyasi yerine sunucudan yenisi gelsin
+            location.replace(u.toString());
+        });
+        restoreSelection();
+
         // Guzergahlar: once tarayicidaki kayit, yoksa / eskiyse OpenStreetMap
         ["rail", "bus"].forEach(function(gr) { if (!loadStoredGroup(gr)) loadOSMGroup(gr); });
         updateGeomStatus();
