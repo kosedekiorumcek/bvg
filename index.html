@@ -46,6 +46,7 @@
         .ctrl-btn { font: 600 12px 'Segoe UI', Tahoma, sans-serif; padding: 3px 9px; border-radius: 5px; border: 1px solid #94a3b8;
                     background: #fff; color: #0f172a; cursor: pointer; }
         .ctrl-btn:active { background: #e2e8f0; }
+        #refresh-btn { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; touch-action: manipulation; }
         .ctrl-btn:disabled { opacity: 0.6; cursor: default; }
         .legend { font-size: 11px; color: #475569; display: flex; gap: 8px; align-items: center; margin-left: 6px; }
         .legend i { display: inline-block; width: 14px; height: 6px; border-radius: 3px; border: 2px solid; margin-right: 3px; vertical-align: 0; background: #64748b; }
@@ -169,7 +170,7 @@
         const PRESET_LINE_GEOMETRY = null;
 
         // Ust barda gorunur: telefonda hangi surumun yuklendigini kontrol etmek icin
-        const APP_VERSION = "2026-12-06.4";
+        const APP_VERSION = "2026-12-06.5";
 
         // ========================================================
         // 2. HARITA
@@ -1697,20 +1698,53 @@
                 groupState[group] = "OSM";
             } catch (e) {
                 console.warn("[BVG Radar] OSM guzergahlari alinamadi (" + group + "):", e.message);
+                osmError[group] = e.message;
                 if (groupState[group] === "yükleniyor") groupState[group] = "BVG";
                 setTimeout(function() { loadOSMGroup(group); }, 10 * 60 * 1000);   // 10 dk sonra tekrar dene
             }
             updateGeomStatus();
         }
 
+        const osmError = {};
         function updateGeomStatus() {
-            const parts = [];
+            const parts = [], src = [];
             ["rail", "bus"].forEach(function(gr) {
                 const s = groupState[gr], label = gr === "rail" ? "Raylı hatlar" : "Otobüs";
                 if (s === "yükleniyor") parts.push(label + ": OpenStreetMap'ten yükleniyor…");
-                else if (s === "BVG") parts.push(label + ": OSM'e ulaşılamadı, BVG güzergâhı kullanılıyor");
+                else if (s === "BVG") parts.push(label + ": OSM'e ulaşılamadı" + (osmError[gr] ? " (" + osmError[gr] + ")" : "") + ", BVG güzergâhı kullanılıyor");
+                const short = { "OSM": "OSM", "kayıtlı": "OSM", "dosya": "OSM (routes.json)", "BVG": "BVG yedeği", "yükleniyor": "yükleniyor" }[s] || "…";
+                src.push((gr === "rail" ? "raylı: " : "otobüs: ") + short);
             });
             geomStatusEl.innerText = parts.join(" · ");
+            // Surum etiketinde guzergah kaynagi: iki cihazi karsilastirmak icin
+            const ver = document.getElementById('app-version');
+            if (ver) ver.innerText = "v" + APP_VERSION + " · " + src.join(" · ");
+        }
+
+        // ---------- routes.json: sitenle birlikte yayinlanan hazir guzergah dosyasi ----------
+        // Varsa OSM sunucusuna hic gidilmez; tum cihazlar ayni veriyi gosterir.
+        let routesFilePromise = null;
+        function loadRoutesFile() {
+            if (!routesFilePromise) {
+                routesFilePromise = fetch("routes.json", { cache: "no-cache" })
+                    .then(function(r) { return r.ok ? r.json() : null; })
+                    .catch(function() { return null; });
+            }
+            return routesFilePromise;
+        }
+        async function initGroup(gr) {
+            if (loadStoredGroup(gr)) return;                       // 1) tarayicidaki taze kayit
+            const file = await loadRoutesFile();                    // 2) sitedeki routes.json
+            const g = file && file[gr];
+            if (g && g.lines && Object.keys(g.lines).length) {
+                applyLines(deserializeLines(g.lines), "OSM");
+                Object.keys(g.lines).forEach(function(l) { osmLines.add(l); });
+                groupState[gr] = "dosya";
+                saveGroup(gr, "OSM");
+                updateGeomStatus();
+                return;
+            }
+            loadOSMGroup(gr);                                       // 3) OpenStreetMap (olmazsa 4) BVG yedegi)
         }
 
         // ---------- BVG yedegi (sadece OSM'e ulasilamazsa) ----------
@@ -1786,10 +1820,23 @@
             }
         }
 
-        // Konsoldan: bvgExportGeometry() -> ciktiyi PRESET_LINE_GEOMETRY'ye yapistirirsan hic indirme yapilmaz
+        // Konsoldan: bvgExportGeometry() -> "routes.json" dosyasini indirir. Bu dosyayi index.html'in yanina
+        // (GitHub deposuna) koyarsan tum cihazlar guzergahlari OSM sunucusuna gitmeden oradan alir.
         window.bvgExportGeometry = function() {
-            const json = JSON.stringify(readCache());
-            console.log(json);
+            const c = readCache();
+            ["rail", "bus"].forEach(function(gr) {
+                if (!c[gr] || c[gr].source !== "OSM") console.warn("[BVG Radar] " + gr + " guzergahlari OSM'den degil; once OSM yuklensin (" + (c[gr] ? c[gr].source : "yok") + ")");
+            });
+            const json = JSON.stringify(c);
+            try {
+                const a = document.createElement("a");
+                a.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+                a.download = "routes.json";
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+            } catch (e) { /* indirme desteklenmiyorsa metin yine dondurulur */ }
+            console.log("routes.json hazir (" + Math.round(json.length / 1024) + " KB)");
             return json;
         };
 
@@ -2453,8 +2500,9 @@
         // konumuna yakinlasir. Masaustunde sadece konum dugmesine basinca calisir (izin zaten verilmisse
         // nokta sessizce gosterilir). Uygulama arka plandayken konum takibi durur (pil icin).
         const BERLIN_BOUNDS = L.latLngBounds([52.28, 12.90], [52.80, 13.95]);
-        const IS_MOBILE = !!(window.matchMedia &&
-            (window.matchMedia('(pointer: coarse)').matches || window.matchMedia('(display-mode: standalone)').matches));
+        // Sadece gercek dokunmatik cihaz (fare/touchpad olan bilgisayar veya masaustune kurulmus uygulama degil)
+        const IS_MOBILE = !!(window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches);
+        const LOC_DENIED_KEY = "bvgRadar.locDenied";   // izin reddedildiyse/kapatildiysa acilista tekrar sorma
         map.createPane('locPane').style.zIndex = 650;   // araclarin ustunde, popup'larin altinda
         const locIcon = L.divIcon({ className: 'loc-icon', iconSize: [0, 0], html: '<div class="loc-dot"></div>' });
         let locMarker = null, locCircle = null, lastLoc = null, watchId = null;
@@ -2475,7 +2523,7 @@
                     L.DomEvent.preventDefault(e);
                     if (lastLoc) map.setView(lastLoc.ll, Math.max(map.getZoom(), 16));
                     else centerOnNextFix = true;
-                    startLocation();
+                    startLocation();   // dugmeye basmak bilincli istek: izin gerekiyorsa burada sorulur
                 });
                 return wrap;
             }
@@ -2496,6 +2544,7 @@
             }
             locBtn.classList.add('active');
             locBtn.classList.remove('err');
+            try { localStorage.removeItem(LOC_DENIED_KEY); } catch (e) { /* onemli degil */ }
             locBtn.title = 'Konumuma git (±' + Math.round(acc) + ' m)';
 
             // Acilista bir kez: sadece telefonda, Berlin bolgesindeyken ve konum yeterince kesinse.
@@ -2515,14 +2564,18 @@
             locBtn.title = err && err.code === 1
                 ? 'Konum izni verilmedi (tarayıcı / telefon ayarlarından bu site için açabilirsin)'
                 : 'Konum alınamadı';
-            if (err && err.code === 1) stopLocation(true);
+            if (err && err.code === 1) {
+                stopLocation(true);
+                try { localStorage.setItem(LOC_DENIED_KEY, "1"); } catch (e) { /* onemli degil */ }
+            }
         }
 
         function startLocation() {
             locWanted = true;
             if (!('geolocation' in navigator) || watchId !== null) return;
+            // timeout verilmez: bazi tarayicilar zaman asiminda izni yeniden sorabiliyor
             watchId = navigator.geolocation.watchPosition(onLocation, onLocationError,
-                { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 });
+                { enableHighAccuracy: true, maximumAge: 10000 });
         }
         function stopLocation(forget) {
             if (watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; }
@@ -2531,18 +2584,30 @@
 
         document.addEventListener("visibilitychange", function() {
             if (document.visibilityState === "hidden") stopLocation(false);
-            else if (locWanted) startLocation();
+            // Sadece daha once konum gercekten alindiysa (izin verilmis) devam et; aksi halde her
+            // sekmeye donuste izin penceresi tekrar acilirdi
+            else if (locWanted && lastLoc) startLocation();
         });
 
         if (!('geolocation' in navigator)) {
             locBtn.classList.add('err');
             locBtn.title = 'Bu tarayıcı konum desteklemiyor';
-        } else if (IS_MOBILE) {
-            startLocation();
-        } else if (navigator.permissions && navigator.permissions.query) {
-            navigator.permissions.query({ name: 'geolocation' })
-                .then(function(st) { if (st.state === 'granted') startLocation(); })
-                .catch(function() {});
+        } else {
+            // Masaustu: sadece izin zaten verilmisse sessizce goster. Telefon: izin verilmis ya da henuz
+            // sorulmamissa baslat; reddedilmis / onceden kapatilmissa acilista tekrar sorma (dugme her zaman calisir)
+            let denied = false;
+            try { denied = localStorage.getItem(LOC_DENIED_KEY) === "1"; } catch (e) { /* onemli degil */ }
+            const decide = function(state) {
+                if (state === 'granted') startLocation();
+                else if (IS_MOBILE && state !== 'denied' && !denied) startLocation();
+            };
+            if (navigator.permissions && navigator.permissions.query) {
+                navigator.permissions.query({ name: 'geolocation' })
+                    .then(function(st) { decide(st.state); })
+                    .catch(function() { decide('unknown'); });
+            } else {
+                decide('unknown');
+            }
         }
 
         // ========================================================
@@ -2550,10 +2615,27 @@
         // ========================================================
         // Yenile: sayfayi tarayici onbellegini atlayarak bastan yukler (takilma olursa / yeni surum icin).
         // Guzergah kaydi ve hat secimi korunur, yani yeniden yukleme hizlidir.
-        document.getElementById('app-version').innerText = "v" + APP_VERSION;
-        document.getElementById('refresh-btn').addEventListener('click', async function() {
-            this.disabled = true;
-            this.innerText = "↻ Yenileniyor…";
+        // Basili tutma (1,2 sn): kayitli guzergahlar silinir, sayfa onlari bastan indirir
+        const refreshBtn = document.getElementById('refresh-btn');
+        let pressTimer = null, longPressed = false;
+        refreshBtn.title = "Yenile · basılı tut: kayıtlı güzergâhları sıfırla";
+        refreshBtn.addEventListener('pointerdown', function() {
+            longPressed = false;
+            pressTimer = setTimeout(function() {
+                longPressed = true;
+                try { localStorage.removeItem(GEOM_CACHE_KEY); } catch (e) { /* onemli degil */ }
+                reloadPage("↻ Güzergâhlar sıfırlandı…");
+            }, 1200);
+        });
+        ['pointerup', 'pointerleave', 'pointercancel'].forEach(function(ev) {
+            refreshBtn.addEventListener(ev, function() { clearTimeout(pressTimer); });
+        });
+        refreshBtn.addEventListener('contextmenu', function(e) { e.preventDefault(); });
+        refreshBtn.addEventListener('click', function() { if (!longPressed) reloadPage("↻ Yenileniyor…"); });
+
+        async function reloadPage(label) {
+            refreshBtn.disabled = true;
+            refreshBtn.innerText = label;
             try {
                 // Telefona uygulama olarak kurulduysa (service worker) onun da yeni surumu kontrol etmesi istenir
                 if ('serviceWorker' in navigator) {
@@ -2564,11 +2646,11 @@
             const u = new URL(location.href);
             u.searchParams.set("v", Date.now());   // HTML'in eski kopyasi yerine sunucudan yenisi gelsin
             location.replace(u.toString());
-        });
+        }
         restoreSelection();
 
-        // Guzergahlar: once tarayicidaki kayit, yoksa / eskiyse OpenStreetMap
-        ["rail", "bus"].forEach(function(gr) { if (!loadStoredGroup(gr)) loadOSMGroup(gr); });
+        // Guzergahlar: tarayicidaki kayit -> sitedeki routes.json -> OpenStreetMap -> BVG yedegi
+        ["rail", "bus"].forEach(function(gr) { initGroup(gr); });
         updateGeomStatus();
         pollRadar();
         setInterval(pollRadar, POLL_MS);
