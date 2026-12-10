@@ -164,13 +164,21 @@
         const BUS_LINES = ["M45", "109"];
         const CATCHUP_RATE = 1.5;         // Geride kalan arac en fazla normal hizinin 1.5 katiyla yetisir
         const SLOWDOWN_RATE = 0.35;       // Ileride kalan arac geri gitmez, normal hizinin %35'iyle ilerleyip bekler
+        // Otobus duraklama modeli (BVG HAFAS ara duraklarda varis=kalkis verdigi icin)
+        const BUS_DWELL = {
+            normalMs: 15000,              // Standart cadde duragi ortalama beklemesi (15 sn)
+            hubMs: 24000,                 // U/S-Bahn aktarma ve buyuk duraklar (24 sn)
+            maxFrac: 0.35,                // Duraklar arasi surenin en fazla %35'i duraklama olur
+            cruiseSpeed: 11.0,            // Gercekci sehir ici seyir hizi (~40 km/sa)
+            accelMs: 6000                 // Duraga yanasirken / kalkarken yumusak ivmelenme (6 sn)
+        };
 
         // Istersen konsolda bvgExportGeometry() calistirip ciktiyi buraya yapistirabilirsin;
         // o zaman gercek hat cizgileri her acilista internete gerek kalmadan hazir olur.
         const PRESET_LINE_GEOMETRY = null;
 
         // Ust barda gorunur: telefonda hangi surumun yuklendigini kontrol etmek icin
-        const APP_VERSION = "2026-12-06.5";
+        const APP_VERSION = "2026-12-10.1";
 
         // ========================================================
         // 2. HARITA
@@ -1850,6 +1858,48 @@
         let selectedVehicle = null;
         let lastRadarOk = 0;
 
+        function isBusHubStop(name) {
+            return /^(?:S\+U|S|U)\s+/i.test(name || "") ||
+                   /\b(Bhf|Bahnhof|Rathaus|Platz|Kliniken|Schloss|Hertzallee|Terminal|Flughafen)\b/i.test(name || "");
+        }
+        function segProfile(a, b, isBus) {
+            const dt = b.t - a.t;
+            if (!isBus || dt <= 1000 || Math.abs(b.s - a.s) < 10) return null;
+            const a1 = a.isStop ? Math.min(0.25, BUS_DWELL.accelMs / dt) : 0;
+            const a2 = b.isStop ? Math.min(0.25, BUS_DWELL.accelMs / dt) : 0;
+            if (a1 === 0 && a2 === 0) return null;
+            return { a1: a1, a2: a2, Z: 1 - (a1 + a2) / 2 };
+        }
+        function evalEase(u, p) {
+            u = Math.max(0, Math.min(1, u));
+            if (!p) return u;
+            if (u < p.a1) return (u * u) / (2 * p.a1 * p.Z);
+            if (u > 1 - p.a2) { const r = 1 - u; return 1 - (r * r) / (2 * p.a2 * p.Z); }
+            return (u - p.a1 / 2) / p.Z;
+        }
+        function invEase(y, p) {
+            y = Math.max(0, Math.min(1, y));
+            if (!p) return y;
+            const y1 = p.a1 / (2 * p.Z), y2 = 1 - p.a2 / (2 * p.Z);
+            if (y < y1) return Math.sqrt(Math.max(0, 2 * p.a1 * p.Z * y));
+            if (y > y2) return 1 - Math.sqrt(Math.max(0, 2 * p.a2 * p.Z * (1 - y)));
+            return y * p.Z + p.a1 / 2;
+        }
+        // Otobus duragini BVG genel merkezi yerine haritada cizili yon duragi noktasina hizalar
+        function stopCoordsForVariant(variant, st) {
+            const bvg = [st.stop.location.latitude, st.stop.location.longitude];
+            if (!variant || !variant.stops || !variant.stops.length) return bvg;
+            const clean = function(s) { return normName(s).replace(/stra(?:ß|ss)e/g, "str."); };
+            const nn = clean(st.stop.name);
+            let best = null, bestD = 180;
+            variant.stops.forEach(function(vs) {
+                if (clean(vs.name) !== nn) return;
+                const d = distMeters(vs.coords, bvg);
+                if (d < bestD) { bestD = d; best = vs.coords; }
+            });
+            return best || bvg;
+        }
+
         class LiveVehicle {
             constructor(p) {
                 this.id = p.id;
@@ -1938,6 +1988,7 @@
                 if (!pick) { this.knots = null; this.data = p; this.missed = 0; this.hide(); return; }
                 const g = pick.g;
                 this.variant = pick.variant;
+                const self = this;
                 const vmax = this.spec.vmax;
                 const prevS = (this.knots && this.g === g) ? this.sAt(nowMs) : null;
 
@@ -1945,13 +1996,14 @@
                 if (prevS == null || sn.d > 150) { const s2 = snap(g, p.pos); if (s2.d < sn.d) sn = s2; }
                 this.offGeom = sn.d > 500;
 
-                // 1) Siradaki duraklari hatta oturt
+                // 1) Siradaki duraklari hatta oturt (otobuste yon duragina hizala)
                 const raw = [];
                 let hint = sn.s;
                 p.stops.forEach(function(st) {
                     const loc = st.stop && st.stop.location;
                     if (!loc || loc.latitude == null) return;
-                    const ss = snap(g, [loc.latitude, loc.longitude], hint, 8000);
+                    const coords = self.isBus ? stopCoordsForVariant(self.variant, st) : [loc.latitude, loc.longitude];
+                    const ss = snap(g, coords, hint, 8000);
                     if (ss.d > 500) return;
                     const arr = toMs(st.arrival) || toMs(st.plannedArrival) || toMs(st.departure) || toMs(st.plannedDeparture);
                     const dep = toMs(st.departure) || toMs(st.plannedDeparture) || arr;
@@ -1976,17 +2028,67 @@
                 }
                 const dir = this.dir;
 
+                // 2.5) Otobus baslangic capasi: HAFAS'in lineer konumuna takilmamak icin
+                //      uygunsa bir onceki duragin gercek kalkis saatinden basla
+                let anchor = { t: nowMs, s: sn.s, isStop: false };
+                if (this.isBus && p.prevStop && raw.length) {
+                    const ploc = p.prevStop.stop && p.prevStop.stop.location;
+                    const prevDep = toMs(p.prevStop.departure) || toMs(p.prevStop.plannedDeparture) ||
+                                    toMs(p.prevStop.arrival) || toMs(p.prevStop.plannedArrival);
+                    if (ploc && ploc.latitude != null && prevDep > 0 && nowMs - prevDep >= 0 && nowMs - prevDep < 600000) {
+                        const pCoords = stopCoordsForVariant(this.variant, p.prevStop);
+                        let ps = snap(g, pCoords, sn.s, 4000);
+                        if (ps.d > 150) { const ps2 = snap(g, pCoords); if (ps2.d < ps.d) ps = ps2; }
+                        const segLen = (raw[0].s - ps.s) * dir;
+                        const segDt = raw[0].dep - prevDep;
+                        if (ps.d <= 350 && segLen > 20 && segDt > 5000) {
+                            const uLin = Math.max(0, Math.min(1, (nowMs - prevDep) / segDt));
+                            const sLin = ps.s + (raw[0].s - ps.s) * uLin;
+                            if (Math.abs(sn.s - sLin) <= 150) {
+                                anchor = { t: prevDep, s: ps.s, stop: p.prevStop.stop.name, isStop: true };
+                            }
+                        }
+                    }
+                }
+
                 // 3) Ileriye dogru (monoton) ve hiz sinirli zaman cizelgesi
-                const knots = [{ t: nowMs, s: sn.s }];
+                const knots = [anchor];
                 raw.forEach(function(r) {
                     const last = knots[knots.length - 1];
                     const s = dir > 0 ? Math.max(r.s, last.s) : Math.min(r.s, last.s);   // asla geri degil
-                    const minTravel = Math.abs(s - last.s) / vmax * 1000;                // asla vmax'tan hizli degil
-                    const arr = Math.max(r.arr, last.t + minTravel);
-                    const dwell = Math.min(r.dep - r.arr, 30000);
-                    const dep = Math.max(r.dep, arr + Math.min(dwell, 10000));
-                    knots.push({ t: arr, s: s, stop: r.stop });
-                    if (dep > arr) knots.push({ t: dep, s: s, stop: r.stop });
+                    const dist = Math.abs(s - last.s);
+                    const minTravel = dist / vmax * 1000;                                // asla vmax'tan hizli degil
+
+                    if (self.isBus) {
+                        if (r.dep - r.arr >= 10000) {
+                            // BVG zaten acik duraklama vermis (tarife beklemesi)
+                            const arr = Math.max(r.arr, last.t + minTravel);
+                            const dep = Math.max(r.dep, arr);
+                            const hasPause = dep > arr + 500;
+                            knots.push({ t: arr, s: s, stop: r.stop, isStop: hasPause });
+                            if (hasPause) knots.push({ t: dep, s: s, stop: r.stop, isStop: true });
+                        } else {
+                            // BVG ara durakta varis=kalkis verdigi icin sentetik duraklama hesapla
+                            const depTarget = Math.max(r.dep, last.t + minTravel);
+                            const availMs = depTarget - last.t;
+                            const minDriveMs = dist > 5
+                                ? Math.max(minTravel, dist / BUS_DWELL.cruiseSpeed * 1000 + BUS_DWELL.accelMs * 0.5)
+                                : 0;
+                            const wantDwell = isBusHubStop(r.stop) ? BUS_DWELL.hubMs : BUS_DWELL.normalMs;
+                            const capByFrac = dist > 20 ? availMs * BUS_DWELL.maxFrac : availMs;
+                            const dwell = Math.max(0, Math.min(wantDwell, capByFrac, availMs - minDriveMs));
+                            const arr = Math.max(last.t + minTravel, depTarget - dwell);
+                            const hasPause = depTarget > arr + 500;
+                            knots.push({ t: arr, s: s, stop: r.stop, isStop: hasPause });
+                            if (hasPause) knots.push({ t: depTarget, s: s, stop: r.stop, isStop: true });
+                        }
+                    } else {
+                        const arr = Math.max(r.arr, last.t + minTravel);
+                        const dwell = Math.min(r.dep - r.arr, 30000);
+                        const dep = Math.max(r.dep, arr + Math.min(dwell, 10000));
+                        knots.push({ t: arr, s: s, stop: r.stop });
+                        if (dep > arr) knots.push({ t: dep, s: s, stop: r.stop });
+                    }
                 });
 
                 // Seyir hizi: ilk hareketli parcanin hizi (geride kalinca yetisme hesabi icin)
@@ -2004,17 +2106,20 @@
                 this.data = p;
                 this.missed = 0;
 
-                // 4) Yumusak uyum: ekrandaki arac nerede kaldiysa oradan devam eder
-                if (prevS != null && Math.abs(prevS - sn.s) < 1500) {
-                    const ahead = (prevS - sn.s) * dir;   // >0: ekrandaki arac yeni veriden ileride
+                // 4) Yumusak uyum: ekrandaki arac yeni modelin bu andaki konumuna gore dengelenir
+                const newS = this.modelS(nowMs);
+                if (prevS != null && Math.abs(prevS - newS) < 1500) {
+                    const ahead = (prevS - newS) * dir;   // >0: ekrandaki arac yeni veriden ileride
                     if (ahead > 1) {
                         // Geri gitmek yerine yavaslar: yeni modelin o noktaya varacagi ana kadar agir ilerler
                         const lead = this.timeAtS(prevS) - nowMs;
                         if (lead > 0 && lead < 120000) this.warp = { lead: lead };
                     } else if (ahead < -1) {
                         // Geride: sinirli hizlanmayla yetisir (ani sicrama yok)
-                        const lag = (-ahead) / vCruise * 1000;
-                        this.warp = { lag: lag, B: Math.max(BLEND_MS, lag / (CATCHUP_RATE - 1)) };
+                        const lag = (prevS - knots[0].s) * dir > 0
+                            ? Math.max(0, nowMs - this.timeAtS(prevS))
+                            : (nowMs - knots[0].t) + Math.abs(knots[0].s - prevS) / vCruise * 1000;
+                        if (lag > 0) this.warp = { lag: lag, B: Math.max(BLEND_MS, lag / (CATCHUP_RATE - 1)) };
                     }
                 }
 
@@ -2028,7 +2133,9 @@
                 for (let i = 1; i < k.length; i++) {
                     const a = k[i - 1], b = k[i];
                     if ((s - b.s) * dir <= 0 && Math.abs(b.s - a.s) > 0.01) {
-                        return a.t + (b.t - a.t) * (s - a.s) / (b.s - a.s);
+                        const y = (s - a.s) / (b.s - a.s);
+                        const u = invEase(y, segProfile(a, b, this.isBus));
+                        return a.t + (b.t - a.t) * u;
                     }
                 }
                 const last = k[k.length - 1];
@@ -2051,7 +2158,9 @@
                 for (let i = 1; i < k.length; i++) {
                     if (te <= k[i].t) {
                         const a = k[i - 1], b = k[i];
-                        return b.t > a.t ? a.s + (b.s - a.s) * (te - a.t) / (b.t - a.t) : b.s;
+                        if (b.t <= a.t) return b.s;
+                        const u = (te - a.t) / (b.t - a.t);
+                        return a.s + (b.s - a.s) * evalEase(u, segProfile(a, b, this.isBus));
                     }
                 }
                 return k[k.length - 1].s;
@@ -2256,6 +2365,13 @@
                 const t = toMs(s.departure) || toMs(s.plannedDeparture) || toMs(s.arrival) || toMs(s.plannedArrival);
                 return s.stop && t > nowMs;
             });
+            // En son terk edilen durak (otobus segment capasi icin)
+            let prevStop = null;
+            for (let i = allStops.length - 1; i >= 0; i--) {
+                const s = allStops[i];
+                const t = toMs(s.departure) || toMs(s.plannedDeparture) || toMs(s.arrival) || toMs(s.plannedArrival);
+                if (s.stop && t > 0 && t <= nowMs) { prevStop = s; break; }
+            }
 
             let delay = null;
             for (let i = 0; i < upcoming.length && delay == null; i++) {
@@ -2275,6 +2391,7 @@
                 direction: m.direction || "",
                 pos: pos,
                 delay: delay,
+                prevStop: prevStop,
                 stops: upcoming.slice(0, 6)
             };
         }
